@@ -131,26 +131,49 @@ jobs:
               encoding="utf-8",
           )
           (root / "secret").write_bytes(b"smoke-test-signing-key-0123456789")
+          # The configuration is a file, so this test does not assume any path:
+          # every URL below is read back out of the container's own config.
+          (root / "formauth.toml").write_text(
+              "trusted_proxies = [\"none\"]\n"
+              "htpasswd_path = \"/run/formauth/htpasswd\"\n"
+              "secret_path = \"/run/formauth/secret\"\n"
+              "max_failures = 5\n",
+              encoding="utf-8",
+          )
           PY
 
           docker run -d --name formauth-smoke -p 127.0.0.1:18080:8080 \
+            -e FORMAUTH_CONFIG=/etc/formauth.toml \
+            -v "$work/formauth.toml:/etc/formauth.toml:ro" \
             -v "$work/htpasswd:/run/formauth/htpasswd:ro" \
             -v "$work/secret:/run/formauth/secret:ro" \
             "$image"
 
+          # Ask the container what it is actually serving rather than guessing.
+          container_config() {
+            docker exec formauth-smoke python3 -c \
+              "from formauth.config import Config; print(Config.load().$1)"
+          }
+          health_path=$(container_config health_path)
+          login_path=$(container_config login_path)
+
           for _ in $(seq 1 30); do
-            if [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/healthz)" = "200" ]; then
-              echo "published image answers /healthz"
+            if docker exec formauth-smoke python3 -m formauth --healthcheck; then
+              echo "published image is healthy on ${health_path}"
               break
             fi
             sleep 1
           done
+          docker exec formauth-smoke python3 -m formauth --healthcheck || {
+            docker logs formauth-smoke
+            exit 1
+          }
 
           code=$(curl -s -o /dev/null -w '%{http_code}' \
             -d 'user=smoke&password=smoke-password&next=/' \
-            http://127.0.0.1:18080/_auth/login)
+            "http://127.0.0.1:18080${login_path}")
           [ "$code" = "302" ] || { docker logs formauth-smoke; exit 1; }
-          echo "published image logs in"
+          echo "published image logs in on ${login_path}"
 
       - name: Clean up the smoke container
         if: always()

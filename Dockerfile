@@ -49,7 +49,11 @@ COPY --from=build /install /usr/local
 
 EXPOSE 8080
 
+# The probe reads the port and health path from the same configuration the
+# server uses (FORMAUTH_CONFIG / FORMAUTH_PORT / FORMAUTH_HEALTH_PATH), so a
+# deployment that moves the health path does not end up with a container that
+# is running fine but permanently "unhealthy".
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-  CMD python3 -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"
+  CMD ["python3", "-m", "formauth", "--healthcheck"]
 
 ENTRYPOINT ["python3", "-u", "-m", "formauth"]

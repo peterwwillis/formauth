@@ -10,6 +10,7 @@ import argparse
 import signal
 import sys
 import threading
+import urllib.request
 from collections.abc import Sequence
 
 from . import __version__
@@ -31,11 +32,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         metavar="PATH",
         help="TOML config file. Equivalent to setting FORMAUTH_CONFIG.",
     )
+    parser.add_argument(
+        "--healthcheck",
+        action="store_true",
+        help=(
+            "Probe the configured port and health path once, and exit 0 or 1. "
+            "This is what the image HEALTHCHECK runs, so it follows the "
+            "configuration instead of assuming /healthz."
+        ),
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
 
     try:
         config = Config.load(config_path=args.config)
+        if args.healthcheck:
+            return _probe_health(config)
         server = build_server(config)
     except (ConfigError, OSError) as exc:
         print(f"formauth: {exc}", file=sys.stderr, flush=True)
@@ -55,6 +67,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         server.server_close()
     return 0
+
+
+def health_url(config: Config) -> str:
+    """The URL the health check probes, derived from the configuration.
+
+    Nothing is hard-coded: the port and the path come from the same config the
+    server starts with, so a deployment that moves either one still gets a
+    working health check.
+    """
+    return f"http://127.0.0.1:{config.port}{config.health_path}"
+
+
+def _probe_health(config: Config) -> int:
+    """One request to our own health path.
+
+    The secret and credential files are deliberately not read: a misconfigured
+    key should not also make the container look dead when the listener is fine.
+    """
+    url = health_url(config)
+    try:
+        # Loopback, never user input: the only URL this process ever calls.
+        # The URL is built from our own config (loopback + a configured path),
+        # so no user-controlled scheme or host can reach this call.
+        with urllib.request.urlopen(url, timeout=3) as response:  # noqa: S310
+            return 0 if response.status == 200 else 1
+    except (OSError, ValueError) as exc:
+        print(f"formauth: health check failed ({url}): {exc}", file=sys.stderr, flush=True)
+        return 1
 
 
 def _install_signal_handlers(server: FormAuthServer) -> None:

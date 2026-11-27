@@ -79,7 +79,6 @@ run_suite() {
 
 	export CADDYFILE=$caddyfile
 	export FORMAUTH_TOML=$toml
-	export HEALTH_PATH=$health
 	rm -f "$COOKIE_JAR"
 
 	"${COMPOSE[@]}" up -d --build --quiet-pull

@@ -80,9 +80,21 @@ same way, because the previous image is still in the local store.
 
 ## Health and logs
 
-`GET /healthz` answers `200 ok` without authentication. Keep it on loopback;
-through the proxy it is gated like everything else (and the end-to-end harness
-asserts exactly that).
+The health path answers `200 ok` without authentication. Keep it on loopback;
+if the proxy's ungated route covers it too, it is served directly (the default
+snippet does not — it gates everything outside `/_auth/*`, so `/healthz` gets
+the 401 form through the proxy). The end-to-end harness asserts in both
+scenarios that the health path never returns the application's page.
+
+The image's `HEALTHCHECK` runs `formauth --healthcheck`, which probes the
+configured port and `health_path` — not a hard-coded `/healthz`. That means a
+deployment that moves the health path keeps a truthful health status. Set
+`FORMAUTH_CONFIG` rather than passing `--config`, because the health check is a
+separate process and only inherits the environment:
+
+```sh
+docker exec formauth formauth --healthcheck
+```
 
 Log output is one line per login, logout and lockout event, ISO-8601 UTC:
 

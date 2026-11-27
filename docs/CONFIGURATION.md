@@ -158,6 +158,23 @@ These are deliberately not configurable, because a deployment depends on them:
 | Logout | `303` + `Set-Cookie` with `Max-Age=0` |
 | Maximum request body | `8192` bytes; anything larger is refused without being read |
 
+## Health checks
+
+`formauth --healthcheck` makes one request to its own configured port and
+`health_path` and exits `0` or `1`. That is what the image `HEALTHCHECK` and the
+sample compose file run, so moving the health path or the port does not leave a
+healthy container permanently marked unhealthy. Nothing is assumed and the
+credential files are not read.
+
+In a container, set `FORMAUTH_CONFIG` rather than passing `--config`: the health
+check runs as a separate process and only inherits environment variables. A
+container started with `--config /path` and no `FORMAUTH_CONFIG` still serves
+fine, but its health check would look for the default file.
+
+```sh
+docker exec formauth formauth --healthcheck   # 0 = healthy
+```
+
 ## Rotating a secret
 
 `FORMAUTH_SECRET` (or `secret_path`) signs every cookie. Changing it signs

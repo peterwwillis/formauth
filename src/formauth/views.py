@@ -34,7 +34,7 @@ def render_form(action: str, next_uri: str, host: str, error: str = "") -> str:
     module — never caller-supplied text.
     """
     return _template().substitute(
-        action=html.escape(action or "/_auth/login", quote=True),
+        action=html.escape(action, quote=True),
         host=html.escape(host or "", quote=True),
         next=html.escape(next_uri, quote=True),
         error=error,

@@ -5,8 +5,7 @@
 #   ./run.sh            (from this directory)
 #
 # It runs twice: once with the default paths, once with the gate mounted under
-# /gate. CADDYFILE and FORMAUTH_TOML select the halves of that pair, and
-# HEALTH_PATH keeps the container health check on the configured health path.
+# /gate. CADDYFILE and FORMAUTH_TOML select the halves of that pair.
 
 services:
   formauth:
@@ -25,11 +24,9 @@ services:
       - ./fixtures/secret:/run/formauth/secret:ro
       - ./${FORMAUTH_TOML:-formauth.toml}:/etc/formauth.toml:ro
     healthcheck:
-      test:
-        - CMD
-        - python3
-        - -c
-        - "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080${HEALTH_PATH:-/healthz}', timeout=3)"
+      # Reads port and health path from the mounted file: scenario 2 moves both
+      # the health path and the paths around it, and the check still works.
+      test: ["CMD", "python3", "-m", "formauth", "--healthcheck"]
       interval: 2s
       timeout: 3s
       retries: 30
