@@ -48,7 +48,13 @@ jobs:
         run: pytest
 
       - name: Dependency audit
-        run: pip-audit --progress-spinner off
+        # Audit what the image ships, not the CI toolchain: the runtime image
+        # installs no pip, so a stale runner pip (or pytest, or a linter) is
+        # not a finding about this project.
+        run: |
+          python scripts/runtime-deps.py > "$RUNNER_TEMP/runtime-deps.txt"
+          cat "$RUNNER_TEMP/runtime-deps.txt"
+          pip-audit --progress-spinner off -r "$RUNNER_TEMP/runtime-deps.txt"
 
   supported-pythons:
     name: tests on python ${{ matrix.python }}

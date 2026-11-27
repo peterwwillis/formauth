@@ -47,6 +47,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 COPY --from=build /install /usr/local
 
+# No installer in the runtime image. Nothing at runtime needs pip, it is the
+# largest CVE surface inherited from the base image, and an auth gate should
+# not ship a package manager. Dependencies are installed in the build stage.
+RUN python -m pip uninstall --yes --quiet pip
+
 EXPOSE 8080
 
 # The probe reads the port and health path from the same configuration the

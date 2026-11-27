@@ -35,6 +35,9 @@ behaves byte-for-byte as the implementation it replaces.
   for expired entries and hard-capped with least-recently-seen eviction, so a
   spray from many addresses cannot grow memory without bound.
 - Graceful shutdown on `SIGTERM` and `SIGINT`.
+- The runtime image ships no package manager: `pip` is removed after the build
+  stage, so the published artifact has no installer and no inherited
+  pip CVE list. CI audits the runtime dependency closure, not the toolchain.
 - An end-to-end harness with a real Caddy, a real container and a toy backend:
   the 401-inline-form behaviour, the parent-domain cookie passing two
   hostnames, tampered-cookie rejection, logout, and lockout.
