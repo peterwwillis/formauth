@@ -1,0 +1,20 @@
+{
+  "_documentation": {
+    "allow_dangling_refs": "true turns off write-time validation of references to other tickets, so a parent or dependency may name a ticket this repository cannot resolve, and doctor --fix leaves those references instead of pruning them. false (default) rejects a missing reference target and tells you the ID, because a typo in a ticket ID is far more common than a deliberate cross-remote reference. Use it when tickets live on more than one branch or remote.",
+    "auto_commit": "true commits issue changes to their git home after every command that changes an issue. false (default) leaves them for you to commit with --commit or --sync.",
+    "auto_fetch": "true fetches the storage branch from the remote and refreshes the local issue files before each command. false (default) works locally only, so nothing touches the network.",
+    "auto_push": "true pushes issue commits to the remote (requires auto_commit or --commit, and a remote). false (default) never pushes: pushing stays explicit.",
+    "fail_on_newer_schema": "true makes a config file whose schema_version is newer than the running dingles a fatal error instead of a warning. false (default) warns and carries on, so an older binary still works on a repository a newer one set up.",
+    "issues_branch": "Branch that stores issue files when storage_mode is \"branch\" (default \"issues\"). Any name works, e.g. \"tickets\". Never check this branch out by hand: dingles reads and writes it without switching branches.",
+    "schema_version": "Format version of this file (currently 2). A file without it predates the current format. A file with a higher number was written by a newer dingles: this build warns about it and never rewrites it, so you can safely run an older binary.",
+    "storage_mode": "\"current\" (default) keeps issue files on the branch you work on. \"branch\" keeps them on the dedicated branch named by issues_branch, leaving the working branch clean."
+  },
+  "schema_version": 2,
+  "storage_mode": "branch",
+  "issues_branch": "issues",
+  "auto_commit": true,
+  "auto_fetch": true,
+  "auto_push": false,
+  "allow_dangling_refs": false,
+  "fail_on_newer_schema": false
+}
