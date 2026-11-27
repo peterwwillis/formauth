@@ -308,6 +308,10 @@ def test_documented_defaults() -> None:
     assert config.lockout == 900
     assert config.cookie_name == "formauth"
     assert config.max_body == 8192
+    # Loopback only: a forwarded header is believed only when asked for.
+    assert config.is_trusted_proxy("127.0.0.1")
+    assert not config.is_trusted_proxy("10.0.0.1")
+    assert not config.is_trusted_proxy("172.17.0.1")
 
 
 def test_every_documented_variable_is_read() -> None:
@@ -324,6 +328,10 @@ def test_every_documented_variable_is_read() -> None:
             "FORMAUTH_TRUSTED_PROXIES": "127.0.0.1/32",
             "FORMAUTH_SOCKET_TIMEOUT": "2.5",
             "FORMAUTH_MAX_TRACKED_IPS": "7",
+            "FORMAUTH_CHECK_PATH": "/gate/check",
+            "FORMAUTH_LOGIN_PATH": "/gate/login",
+            "FORMAUTH_LOGOUT_PATH": "/gate/logout",
+            "FORMAUTH_HEALTH_PATH": "/gate/health",
         }
     )
     assert config.port == 9001
@@ -338,6 +346,62 @@ def test_every_documented_variable_is_read() -> None:
     assert not config.is_trusted_proxy("10.1.2.3")
     assert config.socket_timeout == 2.5
     assert config.max_tracked_ips == 7
+    assert config.check_path == "/gate/check"
+    assert config.login_path == "/gate/login"
+    assert config.logout_path == "/gate/logout"
+    assert config.health_path == "/gate/health"
+
+
+# -- configurable paths -----------------------------------------------------
+def _mounted_under(prefix: str) -> dict[str, str]:
+    return {
+        "check_path": f"{prefix}/check",
+        "login_path": f"{prefix}/login",
+        "logout_path": f"{prefix}/logout",
+        "health_path": f"{prefix}/health",
+    }
+
+
+def test_custom_paths_move_every_endpoint_together(cfg: Config) -> None:
+    server = start(replace(cfg, port=0, **_mounted_under("/gate")))
+    try:
+        client = Client(server)
+
+        form = client.request("GET", "/gate/check", headers=_form_headers())
+        assert form.status == 401
+        # The page must post wherever the deployment mounted the login.
+        assert 'action="/gate/login"' in form.body
+
+        # The defaults are not silently still live.
+        for path in ("/check", "/_auth/login", "/healthz"):
+            assert client.request("GET", path).status == 404
+
+        login = client.login("admin", "correct-horse", path="/gate/login")
+        assert login.status == 302
+        assert login.header("Location") == "/deep/path"
+        assert (
+            client.request("GET", "/gate/check", headers={"Cookie": client.cookies(login)}).status
+            == 200
+        )
+
+        assert client.request("GET", "/gate/health").body == "ok"
+        assert client.request("HEAD", "/gate/health").status == 200
+
+        logout = client.request("GET", "/gate/logout", headers={"Cookie": client.cookies(login)})
+        assert logout.status == 303
+    finally:
+        stop(server)
+
+
+def test_legacy_aliases_can_be_switched_off(cfg: Config) -> None:
+    server = start(replace(cfg, port=0, login_aliases=(), logout_aliases=()))
+    try:
+        client = Client(server)
+        reply = client.request("POST", "/login", "user=admin&password=correct-horse")
+        assert reply.status == 404
+        assert client.request("GET", "/logout").status == 404
+    finally:
+        stop(server)
 
 
 def test_reply_shape_never_leaks_the_form_on_200(client: Client) -> None:

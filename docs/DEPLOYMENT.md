@@ -12,6 +12,28 @@ One container. No network egress, no persistence, no state beyond the in-memory
 rate-limiter table. The credential file and the signing key are mounted
 read-only.
 
+## Configuration file
+
+Mount a TOML file read-only and point `FORMAUTH_CONFIG` at it; environment
+variables still override single values. Keys are the field names from
+`docs/CONFIGURATION.md`, and an unknown key stops the process instead of being
+ignored.
+
+```yaml
+volumes:
+  - ./formauth.toml:/etc/formauth.toml:ro
+environment:
+  FORMAUTH_CONFIG: /etc/formauth.toml
+```
+
+```toml
+# ./formauth.toml
+cookie_domain = "example.com"
+htpasswd_path = "/run/formauth/htpasswd"
+secret_path = "/run/formauth/secret"
+trusted_proxies = ["127.0.0.1/8", "::1/128", "172.18.0.0/16"]
+```
+
 ## Credential files
 
 Two files, both mounted read-only:
@@ -99,7 +121,7 @@ path *is* the gate, and gating it would recurse.
 ### nginx
 
 `auth_request` discards the auth server's body, so the 401 form has to be
-delivered by a separate `error_page` location pointing at `/check` with the
+delivered by a separate `error_page` location pointing at `check_path` with the
 original URI preserved. See the snippet in `README.md`.
 
 ### Traefik
@@ -110,22 +132,44 @@ the middleware.
 
 ## Behind a containerised proxy
 
-A proxy in another container reaches formauth from the Docker bridge gateway
-(`172.17.0.1` and friends), so the socket peer is a private address, not
-`127.0.0.1`. This is why `FORMAUTH_TRUSTED_PROXIES` defaults to loopback **plus**
-the private ranges: with loopback alone, `X-Forwarded-For` would be ignored,
-every client would collapse into one rate-limit bucket, and the logged client
-address would be the gateway.
+`trusted_proxies` defaults to **loopback only**: a forwarded header is a
+privilege, and it is granted explicitly.
 
-Narrow it to the bridge subnet your deployment actually uses when you know it:
+A proxy in a sibling container does not arrive from loopback — it reaches the
+container through the Docker bridge gateway (`172.17.0.1` and friends). With the
+default, that peer is untrusted, so `X-Forwarded-For` is ignored, every visitor
+collapses into one rate-limit bucket, and the log shows the gateway instead of
+the visitor. Say so explicitly:
 
-```yaml
-environment:
-  FORMAUTH_TRUSTED_PROXIES: "172.18.0.0/16"
+```toml
+trusted_proxies = ["127.0.0.1/8", "::1/128", "172.18.0.0/16"]   # narrow: one subnet
 ```
 
-Set it to `none` when formauth is reached directly rather than through a proxy:
-nothing but the socket peer is then believed, which is the strictest setting.
+or, if you would rather not pin a subnet:
+
+```toml
+trusted_proxies = ["loopback", "private"]
+```
+
+Everything else keeps the strict default. `trusted_proxies = ["none"]` believes
+nobody but the socket peer, which is right when formauth is reached directly
+rather than through a proxy. A public peer can never match either, so publishing
+the port by accident does not turn a spoofed header into a limiter bypass.
+
+## Checking the pairing
+
+The paths and the proxy routes have to agree. The failure modes are quiet:
+
+| Symptom | Cause |
+|---|---|
+| every request answers `404` | the proxy's `uri` is not `check_path` |
+| the login form appears, but submitting it `404`s | the ungated route does not cover `login_path` |
+| the form posts to the wrong place | `login_path` changed in the proxy but not in the service |
+| infinite redirect or recursion | the ungated route covers `check_path` too |
+
+After any change to either side, re-run an unauthenticated request against a
+real hostname and confirm the body is the form (`action` set to `login_path`),
+not the application's page.
 
 ## Upgrading the image
 

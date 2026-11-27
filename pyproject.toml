@@ -70,6 +70,8 @@ ignore = ["N802", "RUF001"]
 # Tests assert on literal HTML/cookie strings and open raw sockets on purpose.
 "tests/*" = ["S101", "S104", "S105", "S106", "S108", "PT011"]
 "e2e/*" = ["S603"]
+# The docs generator embeds Markdown tables, whose rows cannot be wrapped.
+"scripts/*" = ["E501"]
 
 [tool.mypy]
 python_version = "3.11"

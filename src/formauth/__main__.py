@@ -6,18 +6,36 @@ should never start with a traceback because ``FORMAUTH_LIFETIME=abc``.
 
 from __future__ import annotations
 
+import argparse
 import signal
 import sys
 import threading
+from collections.abc import Sequence
 
+from . import __version__
 from .config import Config, ConfigError
 from .http import FormAuthServer, build_server
 from .log import log
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="formauth",
+        description=(
+            "Authentication gate for a reverse proxy. Configure it with "
+            "environment variables, a TOML file, or both."
+        ),
+    )
+    parser.add_argument(
+        "--config",
+        metavar="PATH",
+        help="TOML config file. Equivalent to setting FORMAUTH_CONFIG.",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    args = parser.parse_args(argv)
+
     try:
-        config = Config.from_env()
+        config = Config.load(config_path=args.config)
         server = build_server(config)
     except (ConfigError, OSError) as exc:
         print(f"formauth: {exc}", file=sys.stderr, flush=True)

@@ -1,0 +1,28 @@
+{
+	admin off
+	skip_install_trust
+}
+
+# The "service" behind the gate.
+:9000 {
+	respond "BACKEND-OK host={http.request.host}" 200
+}
+
+# Same gate, mounted under /gate. Every path here is the proxy half of the pair
+# configured in formauth-custom-paths.toml.
+https://a.example.test:8443, https://b.example.test:8443 {
+	tls internal
+
+	@gate not path /gate/*
+	forward_auth @gate formauth:8080 {
+		uri /gate/check
+	}
+
+	handle /gate/* {
+		reverse_proxy formauth:8080
+	}
+
+	handle {
+		reverse_proxy localhost:9000
+	}
+}

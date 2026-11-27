@@ -1,0 +1,26 @@
+# End-to-end harness configuration, scenario 2: the gate mounted under /gate.
+#
+# The paths here are one half of a pair; e2e/Caddyfile.custom-paths is the
+# other half. If either side drifts, the harness fails.
+
+port = 8080
+cookie_domain = "example.test"
+lifetime = 604800
+htpasswd_path = "/run/formauth/htpasswd"
+secret_path = "/run/formauth/secret"
+
+max_failures = 3
+failure_window = 600
+lockout = 900
+
+trusted_proxies = ["loopback", "private"]
+
+check_path = "/gate/check"
+login_path = "/gate/login"
+logout_path = "/gate/logout"
+health_path = "/gate/health"
+
+# The historical unprefixed aliases are switched off: a deployment that mounts
+# the gate under its own prefix does not want /login answering anywhere.
+login_aliases = []
+logout_aliases = []

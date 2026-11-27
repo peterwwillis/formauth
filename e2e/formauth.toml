@@ -1,0 +1,21 @@
+# End-to-end harness configuration, scenario 1: the documented defaults.
+#
+# This file also proves that a mounted TOML file configures the service: the
+# container gets FORMAUTH_CONFIG and nothing else.
+
+port = 8080
+cookie_domain = "example.test"
+lifetime = 604800
+htpasswd_path = "/run/formauth/htpasswd"
+secret_path = "/run/formauth/secret"
+
+max_failures = 3
+failure_window = 600
+lockout = 900
+
+# Caddy runs in a sibling container, so it reaches this process from the Docker
+# bridge gateway, not from loopback. With the loopback-only default the
+# forwarded headers would be ignored: every visitor would share one rate-limit
+# bucket. This is the documented opt-in, and the harness asserts that it works
+# (per-client lockout in step 6).
+trusted_proxies = ["loopback", "private"]

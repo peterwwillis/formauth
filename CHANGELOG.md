@@ -3,49 +3,67 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version tracks
 the **wire contract**, not the implementation: a new option or header is a
-minor release, and any change to a status code, path, cookie format or default
-is a major release.
+minor release, and any change to a status code, path default, cookie format or
+environment default is a major release.
 
-## [Unreleased]
+## [0.1.0]
+
+First release: the extraction itself. Every path, bar the additions below,
+behaves byte-for-byte as the implementation it replaces.
+
+### Added
+- **Config file support.** `--config PATH` or `FORMAUTH_CONFIG` names a TOML
+  file whose keys are the `Config` field names. Precedence is defaults < file <
+  environment. Unknown keys are refused rather than ignored, and every value is
+  type-checked and range-checked before the server starts.
+- **Configurable paths.** `check_path`, `login_path`, `logout_path`,
+  `health_path`, plus `login_aliases` / `logout_aliases`. The login form's
+  `action` is rendered from `login_path`, so the page cannot post somewhere the
+  route table does not cover. `docs/CONFIGURATION.md` documents each path next
+  to the proxy setting it must agree with, and the end-to-end harness runs the
+  whole suite twice: once with the defaults, once with the gate mounted under
+  `/gate`.
+- `FORMAUTH_TRUSTED_PROXIES` / `trusted_proxies`: forwarded headers are believed
+  only from a trusted peer. Accepts CIDRs and the keywords `loopback`,
+  `private`, `none`; **the default is `loopback` only**, so a header is a
+  privilege granted explicitly. An `X-Forwarded-For` value that is not a valid
+  address falls back to the socket peer, so it can neither bypass the rate
+  limiter nor inject a log line.
+- `FORMAUTH_SOCKET_TIMEOUT` (default `10`): a connection that stays silent is
+  closed, instead of holding a thread forever.
+- `FORMAUTH_MAX_TRACKED_IPS` (default `10000`): the rate-limiter table is swept
+  for expired entries and hard-capped with least-recently-seen eviction, so a
+  spray from many addresses cannot grow memory without bound.
+- Graceful shutdown on `SIGTERM` and `SIGINT`.
+- An end-to-end harness with a real Caddy, a real container and a toy backend:
+  the 401-inline-form behaviour, the parent-domain cookie passing two
+  hostnames, tampered-cookie rejection, logout, and lockout.
+- One executable test per row of the runtime contract, plus a check that the
+  configuration table in the docs is generated from the code.
 
 ### Changed
-- Extracted from a deployment-owned single file into an installable package
-  with an explicit `build_server(config)` factory. Nothing is constructed at
-  import time, so a test can start a real server on an ephemeral port without
-  touching the environment or import order.
+- Extracted from a deployment-owned single file into an installable package with
+  an explicit `build_server(config)` factory. Nothing is constructed at import
+  time, so a test can start a real server on an ephemeral port without touching
+  the environment or import order.
 - The login page is a template file rendered with `string.Template` and
-  pre-escaped substitution, replacing `str.replace` on a string constant with
-  a deliberately unescaped error slot.
+  pre-escaped substitution, replacing `str.replace` on a string constant with a
+  deliberately unescaped error slot.
 - The credential reload key is a hash of the file contents instead of
   `(mtime_ns, size)`, so an edit that keeps the same size inside one timestamp
   tick is still picked up.
-- The dummy hash used for unknown usernames now copies the cost factor from the
+- The dummy hash used for unknown usernames copies the cost factor from the
   stored digests. Previously it used bcrypt's default cost, so an unknown
   username was measurably faster (or slower) than a wrong password whenever the
   htpasswd file used a different cost.
 
-### Added
-- `FORMAUTH_TRUSTED_PROXIES` (default: loopback plus the private ranges). The
-  forwarded headers are only believed from a trusted peer, and an
-  `X-Forwarded-For` value that is not a valid address falls back to the socket
-  peer — so it can neither bypass the rate limiter nor inject a log line. The
-  default includes private ranges because a proxy in another container reaches
-  this process from the Docker bridge gateway, not from loopback.
-- `FORMAUTH_SOCKET_TIMEOUT` (default `10`): a connection that stays silent is
-  closed, instead of holding a thread forever.
-- `FORMAUTH_MAX_TRACKED_IPS` (default `10000`): the rate-limiter table is
-  swept for expired entries and hard-capped, with least-recently-seen eviction,
-  so a spray from many addresses cannot grow memory without bound.
-- Graceful shutdown on `SIGTERM` and `SIGINT`.
-- An end-to-end harness (`e2e/run.sh`) with a real Caddy, a real container and a
-  toy backend: it asserts the 401-inline-form behaviour, the parent-domain
-  cookie passing two hostnames, tampered-cookie rejection, logout, and lockout.
-- One executable test per row of the runtime contract, plus a check that the
-  configuration table in the docs is generated from the code.
+### Defaults worth knowing
 
-### Notes
-- The wire contract is unchanged: endpoints, status codes, cookie format and
-  all pre-existing environment variables behave exactly as before.
+| Setting | Default | Why it matters |
+|---|---|---|
+| `trusted_proxies` | `loopback` | a proxy in a sibling container must be added explicitly (`private` or its bridge subnet) or client IPs and per-client lockout stop working |
+| `check_path` / `login_path` | `/check` / `/_auth/login` | must equal the proxy's `forward_auth` `uri` and its ungated route |
+| `cookie_domain` | *(empty)* | host-only cookie: set the parent zone for one login across subdomains |
 
 ## Not yet shipped (pre-1.0 blockers)
 
@@ -57,16 +75,10 @@ coordinated deployment change, so none of them belong in an extraction release:
 - The container still runs as root, because the credential files it mounts are
   `0600 root:root`. Unprivileged execution needs `0640 root:formauth` on the
   host first.
-- The `Server` header still advertises a version, and `/healthz` answers with
-  `text/html`.
+- The `Server` header still advertises a version, and the health path answers
+  with `text/html`.
 - No CSP, no `X-Content-Type-Options`, no anti-CSRF token on the login POST
   (`SameSite=Lax` plus same-origin-only `next` is the current reasoning).
 - Unsupported methods answer the stdlib `501` rather than `405` with `Allow`.
 - Passwords longer than 72 bytes are silently truncated by bcrypt.
 - No metrics endpoint.
-
-## [0.1.0]
-
-First release: the extraction itself. Behaviour is byte-for-byte compatible
-with the implementation it replaces, apart from the additions listed under
-Unreleased above.

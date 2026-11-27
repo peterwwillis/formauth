@@ -1,8 +1,9 @@
-"""The HTTP surface: ``/check``, ``/_auth/login``, ``/_auth/logout``, ``/healthz``.
+"""The HTTP surface: the check, login, logout and health paths.
 
-Status codes, headers and bodies here are the contract a reverse proxy depends
-on. Nothing in this module may change them without a major version bump and a
-coordinated deployment change.
+The paths themselves are configurable (a deployment may mount the gate under
+its own prefix), but the *behaviour* of each is the contract a reverse proxy
+depends on: status codes, headers and bodies may not change without a major
+version bump and a coordinated deployment change.
 """
 
 from __future__ import annotations
@@ -19,12 +20,6 @@ from .log import log
 from .rate_limit import RateLimiter
 from .session import SessionCodec
 from .views import ERROR_BAD_CREDENTIALS, ERROR_LOCKED_OUT, render_form, safe_next
-
-#: Same-origin endpoints, reached through the proxy's ungated ``/_auth/*`` route.
-#: Both spellings are accepted so a route change on the proxy side cannot
-#: silently 404 the login.
-LOGIN_PATHS = ("/login", "/_auth/login")
-LOGOUT_PATHS = ("/logout", "/_auth/logout")
 
 
 @dataclass
@@ -107,21 +102,26 @@ class Handler(BaseHTTPRequestHandler):
     def _form(self, status: int, error: str = "", headers: dict[str, str] | None = None) -> None:
         next_uri = safe_next(self.headers.get("X-Forwarded-Uri", "/"))
         host = self.headers.get("X-Forwarded-Host", "")
-        self._reply(status, render_form(next_uri, host, error), headers)
+        self._reply(
+            status,
+            render_form(self.app.config.login_path, next_uri, host, error),
+            headers,
+        )
 
     # -- GET / HEAD -------------------------------------------------------
     def do_GET(self) -> None:
+        config = self.app.config
         path = urlparse(self.path).path
-        if path == "/check":
+        if path == config.check_path:
             if self._cookie_user():
                 self.send_response(200)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
             else:
                 self._form(401)
-        elif path in LOGOUT_PATHS:
+        elif path in config.logout_paths:
             self._logout("/")
-        elif path == "/healthz":
+        elif path == config.health_path:
             self._reply(200, "ok")
         else:
             self.send_error(404)
@@ -129,10 +129,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         # forward_auth only sends GET, but browsers and health checkers use
         # HEAD; answer it without a body instead of returning 501.
+        config = self.app.config
         path = urlparse(self.path).path
-        if path == "/check":
+        if path == config.check_path:
             status = 200 if self._cookie_user() else 401
-        elif path == "/healthz":
+        elif path == config.health_path:
             status = 200
         else:
             status = 404
@@ -147,11 +148,12 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- POST -------------------------------------------------------------
     def do_POST(self) -> None:
+        config = self.app.config
         path = urlparse(self.path).path
-        if path in LOGOUT_PATHS:
+        if path in config.logout_paths:
             self._logout("/")
             return
-        if path not in LOGIN_PATHS:
+        if path not in config.login_paths:
             self.send_error(404)
             return
 

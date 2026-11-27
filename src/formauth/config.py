@@ -1,36 +1,62 @@
-"""Environment configuration, parsed and validated once at startup.
+"""Configuration: environment variables, or a TOML file, or both.
 
-Every value is read from the environment because that is the whole interface
-the deployment has: the container image has no config file, and a bad value must
-fail loudly at start rather than raise a traceback from inside a request.
+Precedence, lowest first::
+
+    built-in defaults  <  config file  <  environment
+
+The file is chosen with `--config PATH` or `FORMAUTH_CONFIG`, and its keys are
+the field names of :class:`Config` (`htpasswd_path`, `trusted_proxies`, ...).
+Environment variables override file values so a container can be nudged with
+one `-e` without editing a mounted file. Unknown file keys are an error: a
+typo in a config file that is silently ignored is worse than a refusal to
+start.
+
+Every value is validated at start and reported as one printable line, because
+a container log should never begin with a traceback.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import os
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+import tomllib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, fields
+from typing import Any
 
-#: Where a reverse proxy's forwarded headers are believed from.
-#:
-#: Loopback covers a proxy talking to us over the same network namespace. The
-#: private ranges are *not* padding: a containerised proxy reaches a container
-#: through the Docker bridge, so the peer address is the bridge gateway
-#: (``172.17.0.1`` and friends), never ``127.0.0.1``. Trusting only loopback
-#: would silently stop pinning ``X-Forwarded-For`` in the very deployment this
-#: was extracted from and collapse every client into one rate-limit bucket.
-#:
-#: A public peer can never match these ranges, so a responder published on a
-#: public address still refuses to believe its headers.
-DEFAULT_TRUSTED_PROXIES = (
-    "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10"
-)
+#: Keyword expansions for ``trusted_proxies``, usable in the file or the
+#: environment.
+PROXY_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "loopback": ("127.0.0.0/8", "::1/128"),
+    # RFC1918, IPv6 unique-local and link-local: the addresses a containerised
+    # reverse proxy actually appears from (a proxy in a sibling container
+    # reaches you through the Docker bridge gateway, never from 127.0.0.1).
+    "private": ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"),
+}
 
-#: Set ``FORMAUTH_TRUSTED_PROXIES=none`` to trust nothing but the socket peer.
+#: The default is loopback only: believing a forwarded header is a privilege,
+#: and it is granted explicitly. Set ``FORMAUTH_TRUSTED_PROXIES=private`` (or a
+#: CIDR such as ``172.18.0.0/16``) when the proxy is not on the same host.
+DEFAULT_TRUSTED_PROXIES = "loopback"
+
+#: Tokens that mean "trust nobody but the socket peer".
 TRUST_NOBODY = frozenset({"none", "off", "false", "0", "-"})
 
 _Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+_INT_RANGES: dict[str, tuple[int, int | None]] = {
+    "port": (0, 65535),
+    "lifetime": (1, None),
+    "max_failures": (1, None),
+    "failure_window": (1, None),
+    "lockout": (1, None),
+    "max_tracked_ips": (1, None),
+}
+_FLOAT_FIELDS = {"socket_timeout"}
+_STR_FIELDS = {"cookie_domain", "htpasswd_path", "secret_path"}
+_PATH_FIELDS = {"check_path", "login_path", "logout_path", "health_path"}
+_ALIAS_FIELDS = {"login_aliases", "logout_aliases"}
+_NETWORK_FIELDS = {"trusted_proxies"}
 
 
 class ConfigError(ValueError):
@@ -41,8 +67,8 @@ class ConfigError(ValueError):
 class Config:
     """Everything the gate needs to know, and nothing it does not.
 
-    The field defaults *are* the documented defaults; ``docs/CONFIGURATION.md``
-    is generated from them so the two cannot drift.
+    Field defaults are the documented defaults. ``docs/CONFIGURATION.md`` is
+    generated from this class, so the table cannot drift from the code.
     """
 
     port: int = field(
@@ -106,8 +132,8 @@ class Config:
         metadata={
             "env": "FORMAUTH_TRUSTED_PROXIES",
             "doc": (
-                "CIDRs whose `X-Forwarded-*` headers are believed. "
-                "`none` trusts only the socket peer."
+                "Peers whose `X-Forwarded-*` headers are believed: CIDRs or the "
+                "keywords `loopback`, `private`, `none`. A public peer is never trusted."
             ),
         },
     )
@@ -122,7 +148,58 @@ class Config:
         default=10000,
         metadata={
             "env": "FORMAUTH_MAX_TRACKED_IPS",
-            "doc": "Hard cap on rate-limiter entries, the memory bound against address spraying.",
+            "doc": ("Hard cap on rate-limiter entries, the memory bound against address spraying."),
+        },
+    )
+    check_path: str = field(
+        default="/check",
+        metadata={
+            "env": "FORMAUTH_CHECK_PATH",
+            "doc": (
+                "Path the proxy clones every request to (`forward_auth` / "
+                "`auth_request`). Must match the `uri` in the proxy snippet."
+            ),
+        },
+    )
+    login_path: str = field(
+        default="/_auth/login",
+        metadata={
+            "env": "FORMAUTH_LOGIN_PATH",
+            "doc": (
+                "Path the login form posts to. Must match the route that "
+                "reaches this service without the gate."
+            ),
+        },
+    )
+    logout_path: str = field(
+        default="/_auth/logout",
+        metadata={
+            "env": "FORMAUTH_LOGOUT_PATH",
+            "doc": "Path that clears the cookie and redirects.",
+        },
+    )
+    health_path: str = field(
+        default="/healthz",
+        metadata={
+            "env": "FORMAUTH_HEALTH_PATH",
+            "doc": (
+                "Unauthenticated health path. Keep it on loopback; if the proxy "
+                "exposes it too, it is gated like everything else."
+            ),
+        },
+    )
+    login_aliases: tuple[str, ...] = field(
+        default=("/login",),
+        metadata={
+            "env": "FORMAUTH_LOGIN_ALIASES",
+            "doc": "Extra paths the login form is accepted on (comma separated).",
+        },
+    )
+    logout_aliases: tuple[str, ...] = field(
+        default=("/logout",),
+        metadata={
+            "env": "FORMAUTH_LOGOUT_ALIASES",
+            "doc": "Extra paths that clear the cookie (comma separated).",
         },
     )
     #: Not configurable: part of the wire contract.
@@ -130,38 +207,22 @@ class Config:
     #: Not configurable: a login form is never bigger than this.
     max_body: int = 8192
 
-    @classmethod
-    def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
-        """Read and validate every variable, or raise :class:`ConfigError`."""
-        source: Mapping[str, str] = os.environ if env is None else env
-        default = cls()
+    def __post_init__(self) -> None:
+        _validate_paths(self)
 
-        port = _int(source, "FORMAUTH_PORT", default.port, minimum=0, maximum=65535)
-        lifetime = _int(source, "FORMAUTH_LIFETIME", default.lifetime, minimum=1)
-        max_failures = _int(source, "FORMAUTH_MAX_FAILURES", default.max_failures, minimum=1)
-        failure_window = _int(source, "FORMAUTH_FAILURE_WINDOW", default.failure_window, minimum=1)
-        lockout = _int(source, "FORMAUTH_LOCKOUT", default.lockout, minimum=1)
-        max_tracked = _int(source, "FORMAUTH_MAX_TRACKED_IPS", default.max_tracked_ips, minimum=1)
-        timeout = _float(source, "FORMAUTH_SOCKET_TIMEOUT", default.socket_timeout)
+    # -- derived views ----------------------------------------------------
+    @property
+    def login_paths(self) -> tuple[str, ...]:
+        """Every path the login form is accepted on, primary first."""
+        return (self.login_path, *self.login_aliases)
 
-        return cls(
-            port=port,
-            cookie_domain=source.get("FORMAUTH_COOKIE_DOMAIN", default.cookie_domain).strip(),
-            lifetime=lifetime,
-            htpasswd_path=source.get("FORMAUTH_HTPASSWD", default.htpasswd_path),
-            secret_path=source.get("FORMAUTH_SECRET", default.secret_path),
-            max_failures=max_failures,
-            failure_window=failure_window,
-            lockout=lockout,
-            trusted_proxies=parse_networks(
-                source.get("FORMAUTH_TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES)
-            ),
-            socket_timeout=timeout,
-            max_tracked_ips=max_tracked,
-        )
+    @property
+    def logout_paths(self) -> tuple[str, ...]:
+        """Every path that clears the cookie, primary first."""
+        return (self.logout_path, *self.logout_aliases)
 
     def is_trusted_proxy(self, address: str) -> bool:
-        """True when ``address`` is one whose ``X-Forwarded-*`` headers we believe."""
+        """True when ``address`` is a peer whose ``X-Forwarded-*`` headers we believe."""
         try:
             parsed = ipaddress.ip_address(address)
         except ValueError:
@@ -171,19 +232,209 @@ class Config:
             for network in self.trusted_proxies
         )
 
+    # -- loading ----------------------------------------------------------
+    @classmethod
+    def load(
+        cls,
+        env: Mapping[str, str] | None = None,
+        *,
+        config_path: str | None = None,
+    ) -> Config:
+        """Defaults, then the config file, then the environment."""
+        source: Mapping[str, str] = os.environ if env is None else env
+        path = config_path or source.get("FORMAUTH_CONFIG") or None
 
-def parse_networks(raw: str) -> tuple[_Network, ...]:
-    """Parse a comma/space separated CIDR list; ``none`` means trust nobody."""
-    text = raw.strip()
-    if not text or text.lower() in TRUST_NOBODY:
+        values: dict[str, Any] = {
+            spec.name: getattr(cls(), spec.name) for spec in fields(cls) if spec.metadata.get("env")
+        }
+        if path:
+            values.update(_from_file(path))
+        values.update(_from_env(source))
+        return cls(**values)
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
+        """Environment only, ignoring ``FORMAUTH_CONFIG``. Used by tests and tools."""
+        source: Mapping[str, str] = os.environ if env is None else env
+        values: dict[str, Any] = {
+            spec.name: getattr(cls(), spec.name) for spec in fields(cls) if spec.metadata.get("env")
+        }
+        values.update(_from_env(source))
+        return cls(**values)
+
+
+# --------------------------------------------------------------------------
+# Sources
+# --------------------------------------------------------------------------
+def _configurable_fields() -> dict[str, Any]:
+    return {spec.name: spec for spec in fields(Config) if spec.metadata.get("env")}
+
+
+def _from_file(path: str) -> dict[str, Any]:
+    try:
+        with open(path, "rb") as handle:
+            document = tomllib.load(handle)
+    except FileNotFoundError as exc:
+        raise ConfigError(f"config file {path} does not exist") from exc
+    except OSError as exc:
+        raise ConfigError(f"cannot read config file {path}: {exc.strerror}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path} is not valid TOML: {exc}") from exc
+
+    known = _configurable_fields()
+    values: dict[str, Any] = {}
+    for key, raw in document.items():
+        if key not in known:
+            allowed = ", ".join(sorted(known))
+            raise ConfigError(f"{path}: unknown setting {key!r} (allowed: {allowed})")
+        values[key] = _convert(key, raw, where=path)
+    return values
+
+
+def _from_env(env: Mapping[str, str]) -> dict[str, Any]:
+    """Environment values are text; parse the scalars, then validate."""
+    values: dict[str, Any] = {}
+    for name, spec in _configurable_fields().items():
+        variable = spec.metadata["env"]
+        raw = env.get(variable)
+        if raw is None or not raw.strip():
+            continue
+        text = raw.strip()
+
+        if name in _INT_RANGES:
+            try:
+                parsed: Any = int(text)
+            except ValueError as exc:
+                raise ConfigError(f"{variable}={raw!r} is not a whole number") from exc
+        elif name in _FLOAT_FIELDS:
+            try:
+                parsed = float(text)
+            except ValueError as exc:
+                raise ConfigError(f"{variable}={raw!r} is not a number") from exc
+        else:
+            parsed = text
+
+        values[name] = _convert(name, parsed, where=variable)
+    return values
+
+
+def _convert(name: str, raw: Any, *, where: str) -> Any:
+    """Type-check and validate one value, whichever source it came from."""
+    if name in _INT_RANGES:
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            raise ConfigError(f"{where}: {name} must be a whole number, got {raw!r}")
+        minimum, maximum = _INT_RANGES[name]
+        if raw < minimum or (maximum is not None and raw > maximum):
+            bound = f"{minimum}..{maximum}" if maximum is not None else f">= {minimum}"
+            raise ConfigError(f"{where}: {name}={raw} is outside the allowed range ({bound})")
+        return raw
+
+    if name in _FLOAT_FIELDS:
+        if isinstance(raw, bool) or not isinstance(raw, int | float):
+            raise ConfigError(f"{where}: {name} must be a number, got {raw!r}")
+        if float(raw) <= 0:
+            raise ConfigError(f"{where}: {name} must be greater than zero")
+        return float(raw)
+
+    if name in _STR_FIELDS:
+        if not isinstance(raw, str):
+            raise ConfigError(f"{where}: {name} must be a string, got {raw!r}")
+        return raw.strip()
+
+    if name in _PATH_FIELDS:
+        if not isinstance(raw, str):
+            raise ConfigError(f"{where}: {name} must be a string, got {raw!r}")
+        return _validate_path(name, raw.strip(), where=where)
+
+    if name in _ALIAS_FIELDS:
+        for alias in _as_list(raw, where=where, name=name):
+            _validate_path(name, alias, where=where)
+        return tuple(_as_list(raw, where=where, name=name))
+
+    if name in _NETWORK_FIELDS:
+        return parse_networks(_as_list(raw, where=where, name=name))
+
+    raise ConfigError(f"{where}: {name} has no declared type")  # pragma: no cover
+
+
+def _as_list(raw: Any, *, where: str, name: str) -> list[str]:
+    """Accept a TOML array of strings or a comma/space separated string."""
+    if isinstance(raw, str):
+        tokens = raw.replace(",", " ").split()
+    elif isinstance(raw, Sequence) and not isinstance(raw, bytes):
+        tokens = []
+        for item in raw:
+            if not isinstance(item, str):
+                raise ConfigError(f"{where}: {name} must contain only strings, got {item!r}")
+            tokens.extend(item.replace(",", " ").split())
+    else:
+        raise ConfigError(f"{where}: {name} must be a list or a comma separated string")
+    return tokens
+
+
+def _validate_path(name: str, value: str, *, where: str) -> str:
+    if not value.startswith("/") or value.startswith("//"):
+        raise ConfigError(f"{where}: {name}={value!r} must be an absolute path like /check")
+    if any(char.isspace() or ord(char) < 32 for char in value):
+        raise ConfigError(
+            f"{where}: {name}={value!r} must not contain whitespace or control characters"
+        )
+    return value
+
+
+def _validate_paths(config: Config) -> None:
+    """Primary paths must be distinct; aliases may not shadow another primary."""
+    primaries = [config.check_path, config.login_path, config.logout_path, config.health_path]
+    duplicates = {path for path in primaries if primaries.count(path) > 1}
+    if duplicates:
+        raise ConfigError(f"paths must be distinct; repeated: {', '.join(sorted(duplicates))}")
+
+    for label, aliases in (
+        ("login_aliases", config.login_aliases),
+        ("logout_aliases", config.logout_aliases),
+    ):
+        if len(set(aliases)) != len(aliases):
+            raise ConfigError(f"{label} contains a duplicate path")
+        for alias in aliases:
+            if alias in primaries:
+                raise ConfigError(f"{label}: {alias} collides with a primary path")
+
+
+def parse_networks(tokens: str | Sequence[str]) -> tuple[_Network, ...]:
+    """Parse CIDRs and keywords into networks.
+
+    ``loopback`` and ``private`` expand to their ranges, ``none`` means trust
+    nobody, and anything else must be a CIDR.
+    """
+    raw_tokens = [tokens] if isinstance(tokens, str) else list(tokens)
+    items: list[str] = []
+    for token in raw_tokens:
+        items.extend(token.replace(",", " ").split())
+    if not items:
         return ()
+
+    lowered = [item.lower() for item in items]
+    if any(item in TRUST_NOBODY for item in lowered):
+        if len(items) > 1:
+            joined = ", ".join(items)
+            raise ConfigError(
+                f"trusted_proxies={joined!r}: 'none' cannot be combined with other entries"
+            )
+        return ()
+
     networks: list[_Network] = []
-    for token in text.replace(",", " ").split():
+    for item, needle in zip(items, lowered, strict=True):
+        if needle in PROXY_KEYWORDS:
+            networks.extend(ipaddress.ip_network(cidr) for cidr in PROXY_KEYWORDS[needle])
+            continue
         try:
-            networks.append(ipaddress.ip_network(token, strict=False))
+            networks.append(ipaddress.ip_network(item, strict=False))
         except ValueError as exc:
-            raise ConfigError(f"FORMAUTH_TRUSTED_PROXIES: {token!r} is not a CIDR network") from exc
-    return tuple(networks)
+            keywords = ", ".join(sorted(PROXY_KEYWORDS))
+            raise ConfigError(
+                f"trusted_proxies: {item!r} is not a CIDR network or one of {keywords}"
+            ) from exc
+    return tuple(dict.fromkeys(networks))
 
 
 def read_secret(path: str) -> bytes:
@@ -196,37 +447,3 @@ def read_secret(path: str) -> bytes:
     if len(secret.strip()) < 32:
         raise ConfigError(f"{path} must hold at least 32 bytes of secret")
     return secret.strip()
-
-
-def _int(
-    env: Mapping[str, str],
-    name: str,
-    default: int,
-    *,
-    minimum: int,
-    maximum: int | None = None,
-) -> int:
-    raw = env.get(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        value = int(raw.strip())
-    except ValueError as exc:
-        raise ConfigError(f"{name}={raw!r} is not a whole number") from exc
-    if value < minimum or (maximum is not None and value > maximum):
-        bound = f"{minimum}..{maximum}" if maximum is not None else f">= {minimum}"
-        raise ConfigError(f"{name}={value} is outside the allowed range ({bound})")
-    return value
-
-
-def _float(env: Mapping[str, str], name: str, default: float) -> float:
-    raw = env.get(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        value = float(raw.strip())
-    except ValueError as exc:
-        raise ConfigError(f"{name}={raw!r} is not a number") from exc
-    if value <= 0:
-        raise ConfigError(f"{name}={value} must be greater than zero")
-    return value

@@ -60,6 +60,13 @@ example.com {
 `/_auth/*` is excluded because it *is* the gate. The login form posts to
 `/_auth/login` on the same origin the visitor is already on.
 
+The three values in that snippet are a pair with the service's own settings:
+`uri /check` ↔ `check_path`, and the ungated `/_auth/*` route ↔ `login_path` and
+`logout_path`. If you mount the gate under another prefix, change **both
+sides**. [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md#configuring-the-paths-and-the-proxy-together)
+has the worked example, and the end-to-end harness runs the suite against both
+pairings so a mismatch cannot ship quietly.
+
 ## nginx
 
 ```nginx
@@ -115,24 +122,41 @@ http:
 
 ## Configuration
 
-Every knob is an environment variable, and
-[`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) is generated from the code so
-it cannot drift. The ones that matter most:
+Either environment variables or a TOML file — or both, with the environment
+winning. [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) is generated from the
+code so it cannot drift, and it documents each setting next to the proxy side
+it has to agree with.
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `FORMAUTH_COOKIE_DOMAIN` | *(empty)* | parent zone for the shared cookie; empty = host-only |
-| `FORMAUTH_LIFETIME` | `604800` | cookie lifetime, seconds |
-| `FORMAUTH_HTPASSWD` | `/run/formauth/htpasswd` | bcrypt htpasswd file, mount it read-only |
-| `FORMAUTH_SECRET` | `/run/formauth/secret` | HMAC key file, at least 32 bytes |
-| `FORMAUTH_TRUSTED_PROXIES` | loopback + private ranges | CIDRs whose `X-Forwarded-*` headers are believed |
+```toml
+# /etc/formauth.toml — mount it read-only and point FORMAUTH_CONFIG at it
+cookie_domain = "example.com"
+lifetime = 604800
+trusted_proxies = ["loopback", "private"]
+login_path = "/_auth/login"
+```
 
-`FORMAUTH_TRUSTED_PROXIES` is the one variable a container deployment usually
-has to think about. A proxy in another container reaches you from the Docker
-bridge gateway (`172.17.0.1`), not from `127.0.0.1`, which is why the default
-covers the private ranges as well as loopback. Set it to `none` to believe
-nobody but the socket peer; a public peer is never trusted, whatever the
-default.
+| Variable | File key | Default | Meaning |
+|---|---|---|---|
+| `FORMAUTH_COOKIE_DOMAIN` | `cookie_domain` | *(empty)* | parent zone for the shared cookie; empty = host-only |
+| `FORMAUTH_LIFETIME` | `lifetime` | `604800` | cookie lifetime, seconds |
+| `FORMAUTH_HTPASSWD` | `htpasswd_path` | `/run/formauth/htpasswd` | bcrypt htpasswd file, mount it read-only |
+| `FORMAUTH_SECRET` | `secret_path` | `/run/formauth/secret` | HMAC key file, at least 32 bytes |
+| `FORMAUTH_TRUSTED_PROXIES` | `trusted_proxies` | `loopback` | peers whose `X-Forwarded-*` headers are believed |
+| `FORMAUTH_CHECK_PATH` | `check_path` | `/check` | path the proxy clones requests to |
+| `FORMAUTH_LOGIN_PATH` | `login_path` | `/_auth/login` | path the form posts to |
+| `FORMAUTH_LOGOUT_PATH` | `logout_path` | `/_auth/logout` | path that clears the cookie |
+
+Two things to get right:
+
+- **`trusted_proxies` defaults to loopback only.** A forwarded header is
+  believed only when you say so. A proxy in a *sibling container* reaches you
+  from the Docker bridge gateway (`172.17.0.1`), not from `127.0.0.1`, so that
+  deployment must set `trusted_proxies = ["loopback", "private"]` — or, better,
+  the one bridge subnet in use. Otherwise every visitor shares a single
+  rate-limit bucket and the log shows the gateway rather than the visitor.
+- **The paths are a pair with the proxy snippet.** `check_path` is the `uri` of
+  the `forward_auth` block, and the ungated route must cover `login_path` and
+  `logout_path`. Change both sides in one commit.
 
 ## Deployment
 
@@ -152,8 +176,9 @@ rotation and rollback.
 - **Timing:** an unknown username costs the same bcrypt work as a wrong
   password, at the cost factor the file itself uses.
 - **Header trust:** `X-Forwarded-For` is only believed from a trusted proxy
-  peer, and anything that is not a valid address falls back to the socket peer,
-  so it can neither bypass the limiter nor inject a log line.
+  peer (loopback by default; private ranges or a specific CIDR on request), and
+  anything that is not a valid address falls back to the socket peer, so it can
+  neither bypass the limiter nor inject a log line.
 - **Resource bounds:** request bodies over 8 KiB are refused unread, a silent
   connection is closed after `FORMAUTH_SOCKET_TIMEOUT`, and the rate-limiter
   table has a hard entry cap.
