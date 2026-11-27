@@ -1,0 +1,82 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "formauth"
+version = "0.1.0"
+description = "A single-login authentication gate for Caddy forward_auth, nginx auth_request and Traefik ForwardAuth"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Peter Williams" }]
+keywords = ["authentication", "forward-auth", "caddy", "nginx", "traefik", "htpasswd"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: No Input/Output (Daemon)",
+  "Intended Audience :: System Administrators",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+  "Topic :: System :: Systems Administration :: Authentication/Directory",
+]
+dependencies = ["bcrypt>=4.1,<6"]
+
+[project.optional-dependencies]
+dev = [
+  "mypy>=1.11",
+  "pip-audit>=2.7",
+  "pytest>=8.2",
+  "ruff>=0.6",
+]
+
+[project.scripts]
+formauth = "formauth.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/peterwwillis/formauth"
+Source = "https://github.com/peterwwillis/formauth"
+Issues = "https://github.com/peterwwillis/formauth/issues"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+formauth = ["templates/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers --strict-config"
+filterwarnings = ["error"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "A", "C4", "DTZ", "ISC", "PIE", "PT", "RET", "RUF", "S", "SIM"]
+# The handler has to shadow BaseHTTPRequestHandler's do_GET/do_POST/do_HEAD.
+ignore = ["N802", "RUF001"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert on literal HTML/cookie strings and open raw sockets on purpose.
+"tests/*" = ["S101", "S104", "S105", "S106", "S108", "PT011"]
+"e2e/*" = ["S603"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["bcrypt", "bcrypt.*"]
+ignore_missing_imports = true

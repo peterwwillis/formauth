@@ -1,0 +1,31 @@
+{
+	admin off
+	# No point installing the internal CA into a throwaway container's trust
+	# store: the harness talks to it with curl -k.
+	skip_install_trust
+}
+
+# The "service" behind the gate. It has no auth of its own, which is the point:
+# every 200 that reaches it came through formauth first.
+:9000 {
+	respond "BACKEND-OK host={http.request.host}" 200
+}
+
+# Two hostnames, one site block, one parent-domain cookie.
+https://a.example.test:8443, https://b.example.test:8443 {
+	tls internal
+
+	# /_auth/* IS the gate, so it must not be gated itself.
+	@gate not path /_auth/*
+	forward_auth @gate formauth:8080 {
+		uri /check
+	}
+
+	handle /_auth/* {
+		reverse_proxy formauth:8080
+	}
+
+	handle {
+		reverse_proxy localhost:9000
+	}
+}

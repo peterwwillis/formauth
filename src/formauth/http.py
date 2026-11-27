@@ -1,0 +1,246 @@
+"""The HTTP surface: ``/check``, ``/_auth/login``, ``/_auth/logout``, ``/healthz``.
+
+Status codes, headers and bodies here are the contract a reverse proxy depends
+on. Nothing in this module may change them without a major version bump and a
+coordinated deployment change.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
+from urllib.parse import parse_qs, urlparse
+
+from .config import Config, read_secret
+from .credentials import CredentialStore
+from .log import log
+from .rate_limit import RateLimiter
+from .session import SessionCodec
+from .views import ERROR_BAD_CREDENTIALS, ERROR_LOCKED_OUT, render_form, safe_next
+
+#: Same-origin endpoints, reached through the proxy's ungated ``/_auth/*`` route.
+#: Both spellings are accepted so a route change on the proxy side cannot
+#: silently 404 the login.
+LOGIN_PATHS = ("/login", "/_auth/login")
+LOGOUT_PATHS = ("/logout", "/_auth/logout")
+
+
+@dataclass
+class App:
+    """Everything a request handler needs, assembled once."""
+
+    config: Config
+    credentials: CredentialStore
+    limiter: RateLimiter
+    sessions: SessionCodec
+
+
+class FormAuthServer(ThreadingHTTPServer):
+    """Threaded HTTP server carrying the :class:`App` it serves.
+
+    ``daemon_threads`` plus ``block_on_close = False`` mean a client that is
+    mid-request cannot keep the process alive after a shutdown is requested.
+    """
+
+    daemon_threads = True
+    block_on_close = False
+    allow_reuse_address = True
+
+    def __init__(self, address: tuple[str, int], app: App) -> None:
+        self.app = app
+        super().__init__(address, Handler)
+
+
+class Handler(BaseHTTPRequestHandler):
+    """The request handler. All state lives on ``self.server.app``."""
+
+    server_version = "formauth/1.0"
+
+    # -- plumbing ---------------------------------------------------------
+    @property
+    def app(self) -> App:
+        return cast(FormAuthServer, self.server).app
+
+    def setup(self) -> None:
+        # A silent client must not pin a thread forever, and a body read must
+        # not block indefinitely. Both are handled by this socket timeout.
+        super().setup()
+        self.connection.settimeout(self.app.config.socket_timeout)
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        """Silence per-request access logs; only login events are recorded."""
+
+    def _client_ip(self) -> str:
+        """The visitor's address, believed only from a trusted proxy peer.
+
+        Poisoned or unparsable ``X-Forwarded-For`` falls back to the socket
+        peer: the value is used as a rate-limit key and written to a log line,
+        so it must never be arbitrary client text.
+        """
+        peer = self.client_address[0]
+        if not self.app.config.is_trusted_proxy(peer):
+            return peer
+        forwarded = self.headers.get("X-Forwarded-For", "")
+        if not forwarded:
+            return peer
+        candidate = forwarded.split(",")[0].strip()
+        try:
+            return str(ipaddress.ip_address(candidate))
+        except ValueError:
+            return peer
+
+    def _reply(self, status: int, body: str, headers: dict[str, str] | None = None) -> None:
+        data = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _form(self, status: int, error: str = "", headers: dict[str, str] | None = None) -> None:
+        next_uri = safe_next(self.headers.get("X-Forwarded-Uri", "/"))
+        host = self.headers.get("X-Forwarded-Host", "")
+        self._reply(status, render_form(next_uri, host, error), headers)
+
+    # -- GET / HEAD -------------------------------------------------------
+    def do_GET(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/check":
+            if self._cookie_user():
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self._form(401)
+        elif path in LOGOUT_PATHS:
+            self._logout("/")
+        elif path == "/healthz":
+            self._reply(200, "ok")
+        else:
+            self.send_error(404)
+
+    def do_HEAD(self) -> None:
+        # forward_auth only sends GET, but browsers and health checkers use
+        # HEAD; answer it without a body instead of returning 501.
+        path = urlparse(self.path).path
+        if path == "/check":
+            status = 200 if self._cookie_user() else 401
+        elif path == "/healthz":
+            status = 200
+        else:
+            status = 404
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _cookie_user(self) -> str:
+        return self.app.sessions.user_from_header(
+            self.headers.get("Cookie", ""), self.app.credentials.users()
+        )
+
+    # -- POST -------------------------------------------------------------
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        if path in LOGOUT_PATHS:
+            self._logout("/")
+            return
+        if path not in LOGIN_PATHS:
+            self.send_error(404)
+            return
+
+        ip = self._client_ip()
+        remaining = self.app.limiter.locked_for(ip)
+        if remaining:
+            log(f"login blocked (rate limit) ip={ip} retry_after={remaining}s")
+            self._form(429, ERROR_LOCKED_OUT, {"Retry-After": str(remaining)})
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > self.app.config.max_body:
+            # Never read an oversized or nonsensical body.
+            self._form(401, ERROR_BAD_CREDENTIALS)
+            return
+
+        try:
+            form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
+        except (UnicodeDecodeError, ValueError):
+            self._form(401, ERROR_BAD_CREDENTIALS)
+            return
+
+        user = form.get("user", [""])[0]
+        password = form.get("password", [""])[0]
+        next_uri = safe_next(form.get("next", [""])[0])
+
+        if self.app.credentials.verify(user, password):
+            self.app.limiter.record_success(ip)
+            cookie = self.app.sessions.login_cookie(
+                self.app.sessions.issue(user), self.app.config.cookie_domain
+            )
+            log(f"login ok user={user} ip={ip}")
+            self.send_response(302)
+            self.send_header("Location", next_uri)
+            self.send_header("Set-Cookie", cookie)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        locked = self.app.limiter.record_failure(ip)
+        log(f"login failed user={user or '-'} ip={ip}")
+        if locked:
+            log(f"rate limit tripped ip={ip} lockout={locked}s")
+            self._form(429, ERROR_LOCKED_OUT, {"Retry-After": str(locked)})
+        else:
+            self._form(401, ERROR_BAD_CREDENTIALS)
+
+    def _logout(self, next_uri: str) -> None:
+        """Clear the cookie for the whole parent domain and send the visitor on."""
+        ip = self._client_ip()
+        user = self._cookie_user()
+        cookie = self.app.sessions.logout_cookie(self.app.config.cookie_domain)
+        log(f"logout user={user or '-'} ip={ip}")
+        self.send_response(303)
+        self.send_header("Location", safe_next(next_uri or "/"))
+        self.send_header("Set-Cookie", cookie)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+def build_server(
+    config: Config,
+    *,
+    secret: bytes | None = None,
+    credentials: CredentialStore | None = None,
+    limiter: RateLimiter | None = None,
+) -> FormAuthServer:
+    """Assemble a running-ready server. Nothing is constructed at import time."""
+    app = App(
+        config=config,
+        credentials=credentials or CredentialStore(config.htpasswd_path),
+        limiter=limiter
+        or RateLimiter(
+            config.max_failures,
+            config.failure_window,
+            config.lockout,
+            max_tracked=config.max_tracked_ips,
+        ),
+        sessions=SessionCodec(
+            read_secret(config.secret_path) if secret is None else secret,
+            config.lifetime,
+            cookie_name=config.cookie_name,
+        ),
+    )
+    # Binds every interface *inside the container*; the deployment publishes it
+    # on loopback only, and the image has no other listener.
+    return FormAuthServer(("0.0.0.0", config.port), app)  # noqa: S104

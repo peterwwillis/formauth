@@ -1,0 +1,143 @@
+# Deployment
+
+## Shape
+
+```
+client ──TLS──> reverse proxy ──forward_auth──> formauth (127.0.0.1:8080)
+                     │
+                     └─────────────> service (keeps its own login)
+```
+
+One container. No network egress, no persistence, no state beyond the in-memory
+rate-limiter table. The credential file and the signing key are mounted
+read-only.
+
+## Credential files
+
+Two files, both mounted read-only:
+
+| Container path | Contents | Permissions |
+|---|---|---|
+| `/run/formauth/htpasswd` | `user:bcrypt-hash` per line; `#` comments and blank lines ignored | `0600` root, or `0640 root:formauth` if the image runs unprivileged |
+| `/run/formauth/secret` | at least 32 bytes of key material | same |
+
+The htpasswd file is re-read whenever its content changes, so adding or removing
+a user needs no restart. Removing a user also revokes that user's live cookies
+immediately. Changing a user's *password* does not revoke their existing cookie
+before 1.0 — see the note in `CHANGELOG.md`.
+
+Any bcrypt source works; for example:
+
+```sh
+htpasswd -cB ./htpasswd alice          # apache2-utils
+docker run --rm caddy caddy hash-password --plaintext 'hunter2'
+```
+
+## Publishing
+
+Publish the port on **loopback only**. The gate is not designed to face a
+client directly: it speaks plain HTTP, trusts forwarded headers from a peer it
+recognises, and has no TLS of its own.
+
+```yaml
+ports:
+  - "127.0.0.1:8080:8080"
+```
+
+## Pinning
+
+Pin by digest, not by tag. A tag can move; a digest cannot.
+
+```yaml
+image: ghcr.io/peterwwillis/formauth@sha256:0000000000000000000000000000000000000000000000000000000000000000
+```
+
+Record the release the digest came from in a comment next to it. Upgrade by
+editing the digest, pulling, and recreating the container — and roll back the
+same way, because the previous image is still in the local store.
+
+## Health and logs
+
+`GET /healthz` answers `200 ok` without authentication. Keep it on loopback;
+through the proxy it is gated like everything else (and the end-to-end harness
+asserts exactly that).
+
+Log output is one line per login, logout and lockout event, ISO-8601 UTC:
+
+```
+2026-11-23T03:57:10Z formauth login ok user=admin ip=203.0.113.7
+2026-11-23T03:57:20Z formauth login failed user=- ip=203.0.113.7
+2026-11-23T03:57:20Z formauth rate limit tripped ip=203.0.113.7 lockout=900s
+```
+
+Request access logging is deliberately absent — the proxy already has it — so
+the log is small enough to bound with the container runtime's rotation.
+
+## Proxy snippets
+
+### Caddy
+
+```caddyfile
+example.com {
+	@gate not path /_auth/*
+	forward_auth @gate 127.0.0.1:8080 {
+		uri /check
+	}
+	handle /_auth/* {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}
+```
+
+`forward_auth` is ordered before every `handle` in Caddy, so a second handler
+cannot accidentally bypass the gate. The `/_auth/*` exclusion is required: that
+path *is* the gate, and gating it would recurse.
+
+### nginx
+
+`auth_request` discards the auth server's body, so the 401 form has to be
+delivered by a separate `error_page` location pointing at `/check` with the
+original URI preserved. See the snippet in `README.md`.
+
+### Traefik
+
+`forwardAuth` with `trustForwardHeader: true` and `authResponseHeaders:
+"Set-Cookie"`, and a router for `PathPrefix(/_auth/)` that does **not** carry
+the middleware.
+
+## Behind a containerised proxy
+
+A proxy in another container reaches formauth from the Docker bridge gateway
+(`172.17.0.1` and friends), so the socket peer is a private address, not
+`127.0.0.1`. This is why `FORMAUTH_TRUSTED_PROXIES` defaults to loopback **plus**
+the private ranges: with loopback alone, `X-Forwarded-For` would be ignored,
+every client would collapse into one rate-limit bucket, and the logged client
+address would be the gateway.
+
+Narrow it to the bridge subnet your deployment actually uses when you know it:
+
+```yaml
+environment:
+  FORMAUTH_TRUSTED_PROXIES: "172.18.0.0/16"
+```
+
+Set it to `none` when formauth is reached directly rather than through a proxy:
+nothing but the socket peer is then believed, which is the strictest setting.
+
+## Upgrading the image
+
+1. Read the release notes; a major version means a contract change.
+2. `docker pull ghcr.io/peterwwillis/formauth@sha256:<new>`
+3. Run it against the existing credential files and check `GET /healthz`, then
+   log in once.
+4. Swap the digest, recreate the container.
+5. Re-run your own verification (the gate page, not the application page, must
+   answer an unauthenticated request on every hostname).
+
+## Rollback
+
+Set the digest back to the previous value and recreate. No DNS, certificate or
+credential change is involved, because none of them belong to this image.

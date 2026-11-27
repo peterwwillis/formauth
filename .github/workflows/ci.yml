@@ -1,0 +1,93 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: lint, types, docs, tests
+    runs-on: ubuntu-24.04
+    steps:
+      # Third-party actions are pinned to a full commit SHA; the version in the
+      # comment is what Dependabot bumps. A tag can be moved under us.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: python -m pip install -e '.[dev]'
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Format
+        run: ruff format --check .
+
+      - name: Types
+        run: mypy src
+
+      - name: Generated configuration docs are current
+        run: python scripts/gen-config-table.py --check
+
+      - name: Tests
+        run: pytest
+
+      - name: Dependency audit
+        run: pip-audit --progress-spinner off
+
+  supported-pythons:
+    name: tests on python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - name: Install
+        run: python -m pip install -e '.[dev]'
+
+      - name: Tests
+        run: pytest
+
+  e2e:
+    name: end-to-end (real Caddy)
+    runs-on: ubuntu-24.04
+    needs: quality
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      # This is the test that proves the contract a deployment relies on:
+      # 401 with the inline form, one parent-domain cookie across two
+      # hostnames, tampered-cookie rejection, logout and lockout.
+      - name: Run the compose harness
+        run: ./e2e/run.sh
+
+      - name: Harness logs on failure
+        if: failure()
+        run: docker compose -f e2e/docker-compose.yml logs --no-color

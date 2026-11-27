@@ -1,0 +1,16 @@
+version: 2
+updates:
+  # The workflows pin actions by commit SHA; Dependabot is what moves them.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+  # Keep the base images current so a rebuild picks up OS fixes.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

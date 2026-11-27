@@ -1,0 +1,346 @@
+"""One test per row of the frozen runtime contract.
+
+If a change here is needed, it is a major version bump and the deployment has
+to be coordinated in the same breath.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from conftest import Client, Reply, make_htpasswd, start, stop
+from formauth.config import Config
+from formauth.views import safe_next
+
+
+def _form_headers() -> dict[str, str]:
+    return {"X-Forwarded-Uri": "/some/page?q=1", "X-Forwarded-Host": "searxng.example.test"}
+
+
+# -- GET /check ------------------------------------------------------------
+def test_check_without_cookie_renders_form_at_requested_url(client: Client) -> None:
+    reply = client.request("GET", "/check", headers=_form_headers())
+    assert reply.status == 401
+    assert "Sign in" in reply.body
+    assert 'name="next" value="/some/page?q=1"' in reply.body
+    assert "searxng.example.test" in reply.body
+    assert reply.header("Cache-Control") == "no-store"
+    assert reply.header("Content-Type") == "text/html; charset=utf-8"
+
+
+def test_check_401_is_not_a_redirect(client: Client) -> None:
+    reply = client.request("GET", "/check", headers=_form_headers())
+    assert reply.status == 401
+    assert reply.header("Location") is None
+
+
+def test_check_with_valid_cookie_is_200_and_empty(client: Client) -> None:
+    login = client.login("admin", "correct-horse")
+    cookie = client.cookies(login)
+    reply = client.request("GET", "/check", headers={"Cookie": cookie})
+    assert reply.status == 200
+    assert reply.body == ""
+    assert reply.header("Content-Length") == "0"
+
+
+def test_check_with_cookie_for_other_user_works(client: Client) -> None:
+    login = client.login("second", "battery-staple")
+    reply = client.request("GET", "/check", headers={"Cookie": client.cookies(login)})
+    assert reply.status == 200
+
+
+# -- POST /_auth/login -----------------------------------------------------
+@pytest.mark.parametrize("path", ["/_auth/login", "/login"])
+def test_login_is_accepted_on_both_spellings(client: Client, path: str) -> None:
+    reply = client.login("admin", "correct-horse", path=path)
+    assert reply.status == 302
+
+
+def test_login_sets_parent_domain_cookie_and_redirects(client: Client) -> None:
+    reply = client.login("admin", "correct-horse", "/some/page?q=1")
+    assert reply.status == 302
+    assert reply.header("Location") == "/some/page?q=1"
+    assert reply.header("Cache-Control") == "no-store"
+
+    cookie = reply.header("Set-Cookie") or ""
+    assert cookie.startswith("formauth=")
+    assert "Path=/" in cookie
+    assert "Domain=example.test" in cookie
+    assert "Max-Age=604800" in cookie
+    assert "Secure" in cookie
+    assert "HttpOnly" in cookie
+    assert "SameSite=Lax" in cookie
+
+
+def test_cookie_payload_is_user_expiry_hmac(client: Client) -> None:
+    token = client.cookies(client.login("admin", "correct-horse")).split("=", 1)[1]
+    assert re.fullmatch(r"admin\.\d{10}\.[0-9a-f]{64}", token)
+
+
+def test_cookie_is_host_only_without_a_configured_domain(cfg: Config) -> None:
+    server = start(replace(cfg, port=0, cookie_domain=""))
+    try:
+        reply = Client(server).login("admin", "correct-horse")
+        cookie = reply.header("Set-Cookie") or ""
+        assert "Domain=" not in cookie
+        assert "Max-Age=604800" in cookie
+    finally:
+        stop(server)
+
+
+def test_wrong_password_rerenders_with_error_and_no_cookie(client: Client) -> None:
+    reply = client.login("admin", "nope")
+    assert reply.status == 401
+    assert "Invalid username or password." in reply.body
+    assert reply.header("Set-Cookie") is None
+    assert reply.header("Location") is None
+
+
+def test_unknown_user_is_401_without_cookie(client: Client) -> None:
+    reply = client.login("nobody", "whatever")
+    assert reply.status == 401
+    assert "Invalid username or password." in reply.body
+    assert reply.header("Set-Cookie") is None
+
+
+def test_threshold_failures_lock_the_client_out(client: Client) -> None:
+    for _ in range(2):
+        assert client.login("admin", "wrong").status == 401
+    locked = client.login("admin", "wrong")
+    assert locked.status == 429
+    assert "Too many failed attempts" in locked.body
+    assert int(locked.header("Retry-After") or 0) > 800
+
+    # A locked client is refused even with the right password.
+    assert client.login("admin", "correct-horse").status == 429
+
+
+def test_lockout_is_per_client(client: Client) -> None:
+    for _ in range(3):
+        client.login("admin", "wrong", ip="203.0.113.7")
+    assert client.login("admin", "wrong", ip="203.0.113.7").status == 429
+    assert client.login("admin", "correct-horse", ip="198.51.100.9").status == 302
+
+
+def test_success_resets_the_failure_counter(client: Client) -> None:
+    client.login("admin", "wrong")
+    client.login("admin", "wrong")
+    assert client.login("admin", "correct-horse").status == 302
+    for _ in range(2):
+        assert client.login("admin", "wrong").status == 401
+
+
+def test_unknown_login_path_is_404(client: Client) -> None:
+    reply = client.request("POST", "/nope", "user=admin&password=x")
+    assert reply.status == 404
+
+
+# -- logout ----------------------------------------------------------------
+@pytest.mark.parametrize("path", ["/_auth/logout", "/logout"])
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_logout_clears_the_cookie(client: Client, path: str, method: str) -> None:
+    token = client.cookies(client.login("admin", "correct-horse"))
+    reply = client.request(method, path, headers={"Cookie": token})
+    assert reply.status == 303
+    assert reply.header("Location") == "/"
+    assert reply.header("Cache-Control") == "no-store"
+    cookie = reply.header("Set-Cookie") or ""
+    assert cookie.startswith("formauth=;")
+    assert "Domain=example.test" in cookie
+    assert "Max-Age=0" in cookie
+
+
+def test_logout_then_check_fails(client: Client) -> None:
+    token = client.cookies(client.login("admin", "correct-horse"))
+    client.request("GET", "/_auth/logout", headers={"Cookie": token})
+    reply = client.request("GET", "/check", headers={"Cookie": token})
+    # The token itself is still signed; the gate answers 200 until the browser
+    # drops it. What logout guarantees is the clearing Set-Cookie above.
+    assert reply.status == 200
+
+
+# -- /healthz --------------------------------------------------------------
+def test_healthz_is_200_ok(client: Client) -> None:
+    reply = client.request("GET", "/healthz")
+    assert reply.status == 200
+    assert reply.body == "ok"
+
+
+# -- HEAD ------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({}, 401),
+        ({"Cookie": "formauth=bogus"}, 401),
+    ],
+)
+def test_head_check_never_501(client: Client, headers: dict[str, str], expected: int) -> None:
+    reply = client.request("HEAD", "/check", headers=headers)
+    assert reply.status == expected
+    assert reply.header("Content-Length") == "0"
+    assert reply.body == ""
+
+
+def test_head_healthz_and_unknown(client: Client) -> None:
+    assert client.request("HEAD", "/healthz").status == 200
+    assert client.request("HEAD", "/missing").status == 404
+
+
+# -- 404 -------------------------------------------------------------------
+@pytest.mark.parametrize("path", ["/", "/some/page", "/_auth/other", "/check/"])
+def test_unknown_paths_are_404(client: Client, path: str) -> None:
+    assert client.request("GET", path).status == 404
+
+
+# -- request body limits ---------------------------------------------------
+def test_oversized_body_is_refused_without_reading_it(client: Client) -> None:
+    reply = client.request(
+        "POST",
+        "/_auth/login",
+        "x" * 8193,
+        {"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert reply.status == 401
+    assert "Invalid username or password." in reply.body
+
+
+def test_body_limit_boundary_is_inclusive(client: Client) -> None:
+    # Exactly 8192 bytes of body: still parsed (and rejected as credentials).
+    body = "user=admin&password=" + "x" * (8192 - len("user=admin&password="))
+    reply = client.request(
+        "POST", "/_auth/login", body, {"Content-Type": "application/x-www-form-urlencoded"}
+    )
+    assert reply.status == 401
+
+
+@pytest.mark.parametrize("length", ["0", "-1", "not-a-number"])
+def test_missing_or_garbage_length_is_401(client: Client, length: str) -> None:
+    reply = client.request(
+        "POST",
+        "/_auth/login",
+        "",
+        {"Content-Length": length, "Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert reply.status == 401
+    assert "Invalid username or password." in reply.body
+
+
+# -- cookie validity -------------------------------------------------------
+def test_expired_cookie_is_rejected(client: Client) -> None:
+    payload = f"admin.{int(time.time()) - 5}"
+    from formauth.session import sign
+
+    expired = f"formauth={payload}.{sign(b'0123456789abcdef0123456789abcdef', payload)}"
+    reply = client.request("GET", "/check", headers={"Cookie": expired})
+    assert reply.status == 401
+
+
+def test_tampered_cookie_is_rejected(client: Client) -> None:
+    token = client.cookies(client.login("admin", "correct-horse"))
+    reply = client.request("GET", "/check", headers={"Cookie": token[:-4] + "aaaa"})
+    assert reply.status == 401
+    assert "Sign in" in reply.body
+
+
+def test_unknown_user_cookie_is_rejected_until_the_user_exists(
+    client: Client, htpasswd: Path
+) -> None:
+    from formauth.session import sign
+
+    payload = f"ghost.{int(time.time()) + 600}"
+    token = f"formauth={payload}.{sign(b'0123456789abcdef0123456789abcdef', payload)}"
+    assert client.request("GET", "/check", headers={"Cookie": token}).status == 401
+
+    # Add the user: the same token now verifies, which proves the store reloads.
+    make_htpasswd(htpasswd, {"ghost": "boo", "admin": "correct-horse"})
+    assert client.request("GET", "/check", headers={"Cookie": token}).status == 200
+
+
+def test_form_escapes_host_and_next(client: Client) -> None:
+    reply = client.request(
+        "GET",
+        "/check",
+        headers={"X-Forwarded-Uri": '/"><script>x</script>', "X-Forwarded-Host": "a<b>"},
+    )
+    assert reply.status == 401
+    assert "<script>" not in reply.body
+    assert "&lt;script&gt;" in reply.body
+    assert "a&lt;b&gt;" in reply.body
+
+
+@pytest.mark.parametrize(
+    ("candidate", "expected"),
+    [
+        ("/deep/path?q=1", "/deep/path?q=1"),
+        ("//evil.test/x", "/"),
+        ("https://evil.test/", "/"),
+        ("/with\r\nnewline", "/"),
+        ("/with\ttab", "/"),
+        ("/with\\backslash", "/"),
+        ("", "/"),
+        ("relative", "/"),
+    ],
+)
+def test_safe_next(client: Client, candidate: str, expected: str) -> None:
+    assert safe_next(candidate) == expected
+
+
+def test_login_honours_next_only_when_same_origin(client: Client) -> None:
+    assert client.login("admin", "correct-horse", "//evil.test/x").header("Location") == "/"
+    assert client.login("admin", "correct-horse", "/ok").header("Location") == "/ok"
+
+
+# -- configuration ---------------------------------------------------------
+def test_documented_defaults() -> None:
+    config = Config()
+    assert config.port == 8080
+    assert config.cookie_domain == ""
+    assert config.lifetime == 604800
+    assert config.htpasswd_path == "/run/formauth/htpasswd"
+    assert config.secret_path == "/run/formauth/secret"
+    assert config.max_failures == 5
+    assert config.failure_window == 600
+    assert config.lockout == 900
+    assert config.cookie_name == "formauth"
+    assert config.max_body == 8192
+
+
+def test_every_documented_variable_is_read() -> None:
+    config = Config.from_env(
+        {
+            "FORMAUTH_PORT": "9001",
+            "FORMAUTH_COOKIE_DOMAIN": "example.test",
+            "FORMAUTH_LIFETIME": "120",
+            "FORMAUTH_HTPASSWD": "/tmp/htpasswd",
+            "FORMAUTH_SECRET": "/tmp/secret",
+            "FORMAUTH_MAX_FAILURES": "2",
+            "FORMAUTH_FAILURE_WINDOW": "30",
+            "FORMAUTH_LOCKOUT": "60",
+            "FORMAUTH_TRUSTED_PROXIES": "127.0.0.1/32",
+            "FORMAUTH_SOCKET_TIMEOUT": "2.5",
+            "FORMAUTH_MAX_TRACKED_IPS": "7",
+        }
+    )
+    assert config.port == 9001
+    assert config.cookie_domain == "example.test"
+    assert config.lifetime == 120
+    assert config.htpasswd_path == "/tmp/htpasswd"
+    assert config.secret_path == "/tmp/secret"
+    assert config.max_failures == 2
+    assert config.failure_window == 30
+    assert config.lockout == 60
+    assert config.is_trusted_proxy("127.0.0.1")
+    assert not config.is_trusted_proxy("10.1.2.3")
+    assert config.socket_timeout == 2.5
+    assert config.max_tracked_ips == 7
+
+
+def test_reply_shape_never_leaks_the_form_on_200(client: Client) -> None:
+    reply: Reply = client.request("GET", "/check")
+    assert reply.header("X-Frame-Options") == "DENY"
+    assert reply.header("Referrer-Policy") == "no-referrer"

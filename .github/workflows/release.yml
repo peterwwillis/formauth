@@ -1,0 +1,157 @@
+name: release
+
+# A tag publishes. Nothing else does.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  verify:
+    name: gate on CI
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: build and push multi-arch image
+    runs-on: ubuntu-24.04
+    needs: verify
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Derive tags
+        id: tags
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+          echo "minor=${version%.*}" >>"$GITHUB_OUTPUT"
+          echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$GITHUB_OUTPUT"
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.tags.outputs.version }}
+            ${{ env.IMAGE }}:${{ steps.tags.outputs.minor }}
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
+          build-args: |
+            VERSION=${{ steps.tags.outputs.version }}
+            REVISION=${{ github.sha }}
+            CREATED=${{ steps.tags.outputs.created }}
+            SOURCE=https://github.com/${{ github.repository }}
+          labels: |
+            org.opencontainers.image.title=formauth
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.url=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.tags.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.tags.outputs.created }}
+            org.opencontainers.image.licenses=MIT
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Report the digest to pin
+        id: digest
+        env:
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          # build-push-action reports the manifest-list digest of what it
+          # actually pushed. That digest is the only stable handle on the
+          # artifact: tags move, this does not.
+          digest="$BUILT_DIGEST"
+          [ -n "$digest" ] || { echo "no digest reported by the build step" >&2; exit 1; }
+          echo "digest=${digest}" >>"$GITHUB_OUTPUT"
+          {
+            echo "## formauth ${{ github.ref_name }}"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| tag | \`${{ steps.tags.outputs.version }}\` |"
+            echo "| digest | \`${digest}\` |"
+            echo "| platforms | linux/amd64, linux/arm64 |"
+            echo "| provenance | max |"
+            echo "| sbom | attached |"
+            echo
+            echo "Pin it with:"
+            echo
+            echo '```'
+            echo "${{ env.IMAGE }}@${digest}"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke-test the published artifact
+        run: |
+          # Anonymous pull by digest: this is exactly what a deployment does.
+          image="${{ env.IMAGE }}@${{ steps.digest.outputs.digest }}"
+          docker pull "$image"
+
+          work="$GITHUB_WORKSPACE/.smoke"
+          mkdir -p "$work"
+          python3 -m pip install --quiet bcrypt
+          python3 - "$work" <<'PY'
+          import sys
+          from pathlib import Path
+
+          import bcrypt
+
+          root = Path(sys.argv[1])
+          (root / "htpasswd").write_text(
+              "smoke:" + bcrypt.hashpw(b"smoke-password", bcrypt.gensalt(rounds=4)).decode() + "\n",
+              encoding="utf-8",
+          )
+          (root / "secret").write_bytes(b"smoke-test-signing-key-0123456789")
+          PY
+
+          docker run -d --name formauth-smoke -p 127.0.0.1:18080:8080 \
+            -v "$work/htpasswd:/run/formauth/htpasswd:ro" \
+            -v "$work/secret:/run/formauth/secret:ro" \
+            "$image"
+
+          for _ in $(seq 1 30); do
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/healthz)" = "200" ]; then
+              echo "published image answers /healthz"
+              break
+            fi
+            sleep 1
+          done
+
+          code=$(curl -s -o /dev/null -w '%{http_code}' \
+            -d 'user=smoke&password=smoke-password&next=/' \
+            http://127.0.0.1:18080/_auth/login)
+          [ "$code" = "302" ] || { docker logs formauth-smoke; exit 1; }
+          echo "published image logs in"
+
+      - name: Clean up the smoke container
+        if: always()
+        run: docker rm -f formauth-smoke >/dev/null 2>&1 || true

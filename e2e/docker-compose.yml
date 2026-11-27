@@ -1,0 +1,47 @@
+# End-to-end harness: a real Caddy with the documented forward_auth snippet, a
+# real formauth container, and a toy backend. This is the only test that proves
+# the contract a deployment actually relies on.
+#
+#   ./run.sh            (from this directory)
+
+services:
+  formauth:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: formauth:e2e
+    container_name: formauth-e2e
+    restart: "no"
+    environment:
+      FORMAUTH_PORT: "8080"
+      FORMAUTH_COOKIE_DOMAIN: example.test
+      FORMAUTH_LIFETIME: "604800"
+      FORMAUTH_HTPASSWD: /run/formauth/htpasswd
+      FORMAUTH_SECRET: /run/formauth/secret
+      FORMAUTH_MAX_FAILURES: "3"
+      FORMAUTH_FAILURE_WINDOW: "600"
+      FORMAUTH_LOCKOUT: "900"
+    volumes:
+      - ./fixtures/htpasswd:/run/formauth/htpasswd:ro
+      - ./fixtures/secret:/run/formauth/secret:ro
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  caddy:
+    image: caddy:2.11.2-alpine
+    container_name: formauth-e2e-caddy
+    restart: "no"
+    depends_on:
+      formauth:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro

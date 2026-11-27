@@ -1,0 +1,40 @@
+# Local development harness.
+#
+#   mkdir -p dev
+#   htpasswd -cB dev/htpasswd alice        # or: caddy hash-password
+#   head -c 48 /dev/urandom | base64 > dev/secret
+#   docker compose up --build
+#
+# Then: curl -i http://127.0.0.1:8080/check   -> 401 and the login form.
+# The real end-to-end check (with Caddy in front) is e2e/run.sh.
+
+services:
+  formauth:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: formauth:dev
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      FORMAUTH_PORT: "8080"
+      FORMAUTH_COOKIE_DOMAIN: ""
+      FORMAUTH_LIFETIME: "604800"
+      FORMAUTH_HTPASSWD: /run/formauth/htpasswd
+      FORMAUTH_SECRET: /run/formauth/secret
+      FORMAUTH_MAX_FAILURES: "5"
+      FORMAUTH_FAILURE_WINDOW: "600"
+      FORMAUTH_LOCKOUT: "900"
+    volumes:
+      - ./dev/htpasswd:/run/formauth/htpasswd:ro
+      - ./dev/secret:/run/formauth/secret:ro
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3

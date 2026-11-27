@@ -1,2 +1,21 @@
+# dingles issue working copy (mirrors the storage branch; never commit)
 .dingles/issues
 .dingles/state.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+
+# tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# local credentials in the dev harness and the e2e fixtures
+dev/htpasswd
+dev/secret
+e2e/fixtures/

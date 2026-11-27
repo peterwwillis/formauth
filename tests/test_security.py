@@ -1,0 +1,252 @@
+"""Security behaviour: spoofed headers, resource bounds, reload, log hygiene."""
+
+from __future__ import annotations
+
+import socket
+import threading
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from conftest import SECRET, Client, make_htpasswd, start, stop
+from formauth.config import Config
+from formauth.http import FormAuthServer, build_server
+from formauth.rate_limit import RateLimiter
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+# -- trusted proxies -------------------------------------------------------
+def test_forwarded_for_is_ignored_from_an_untrusted_peer(cfg: Config) -> None:
+    server = start(replace(cfg, port=0, trusted_proxies=()))
+    try:
+        client = Client(server)
+        statuses = [
+            client.login("admin", "wrong", ip=spoof).status
+            for spoof in ("203.0.113.1", "203.0.113.2", "203.0.113.3")
+        ]
+        # All three count against the socket peer, so the third trips the limit.
+        assert statuses[:2] == [401, 401]
+        assert statuses[2] == 429
+    finally:
+        stop(server)
+
+
+def test_forwarded_for_is_used_from_a_trusted_peer(cfg: Config) -> None:
+    server = start(replace(cfg, port=0))
+    try:
+        client = Client(server)
+        statuses = [
+            client.login("admin", "wrong", ip=address).status
+            for address in ("203.0.113.1", "203.0.113.2", "203.0.113.3")
+        ]
+        assert statuses == [401, 401, 401]
+        # ... and the bucket really is per forwarded address.
+        for _ in range(2):
+            assert client.login("admin", "wrong", ip="203.0.113.1").status in (401, 429)
+        assert client.login("admin", "wrong", ip="203.0.113.1").status == 429
+    finally:
+        stop(server)
+
+
+def test_malformed_forwarded_for_falls_back_to_the_peer(cfg: Config) -> None:
+    server = start(replace(cfg, port=0))
+    try:
+        client = Client(server)
+        for _ in range(2):
+            assert client.login("admin", "wrong", ip="not-an-ip").status == 401
+        assert client.login("admin", "wrong", ip="also-not-an-ip").status == 429
+    finally:
+        stop(server)
+
+
+def test_forwarded_for_cannot_inject_log_lines(
+    cfg: Config, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = start(replace(cfg, port=0))
+    try:
+        client = Client(server)
+        client.login("admin", "wrong", ip="garbage;formauth login ok user=root")
+        out = capsys.readouterr().out
+        assert "formauth login ok user=root" not in out
+        assert "ip=127.0.0.1" in out
+    finally:
+        stop(server)
+
+
+# -- rate limiter bounds ---------------------------------------------------
+def test_limiter_memory_is_bounded() -> None:
+    limiter = RateLimiter(3, 600, 900, max_tracked=64)
+    for index in range(2000):
+        limiter.record_failure(f"10.0.{index // 256}.{index % 256}")
+    assert limiter.size() <= 64
+
+
+def test_limiter_sweeps_expired_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("formauth.rate_limit.time.time", lambda: now[0])
+    limiter = RateLimiter(5, 10, 20, max_tracked=1000)
+
+    limiter.record_failure("192.0.2.1")
+    assert limiter.size() == 1
+
+    now[0] += 31  # window + lockout has passed
+    limiter.record_failure("192.0.2.2")
+    assert limiter.size() == 1
+
+
+def test_limiter_keeps_a_locked_client_locked(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("formauth.rate_limit.time.time", lambda: now[0])
+    limiter = RateLimiter(2, 10, 60, max_tracked=100)
+
+    assert limiter.record_failure("192.0.2.1") == 0
+    assert limiter.record_failure("192.0.2.1") == 60
+    now[0] += 30
+    assert limiter.locked_for("192.0.2.1") == 31
+    now[0] += 31
+    assert limiter.locked_for("192.0.2.1") == 0
+    assert limiter.size() == 0
+
+
+# -- connection handling ---------------------------------------------------
+def test_silent_client_is_disconnected(cfg: Config) -> None:
+    server = start(replace(cfg, port=0, socket_timeout=0.15))
+    try:
+        with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=3) as sock:
+            sock.settimeout(3)
+            assert sock.recv(1024) == b""
+    finally:
+        stop(server)
+
+
+def test_oversized_body_is_refused_before_it_is_read(cfg: Config) -> None:
+    server = start(replace(cfg, port=0))
+    try:
+        with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=3) as sock:
+            sock.settimeout(3)
+            sock.sendall(
+                b"POST /_auth/login HTTP/1.1\r\n"
+                b"Host: gate.invalid\r\n"
+                b"Content-Type: application/x-www-form-urlencoded\r\n"
+                b"Content-Length: 999999999\r\n\r\n"
+            )
+            # No body follows; the answer must not wait for one.
+            status_line = sock.recv(1024).split(b"\r\n", 1)[0]
+        assert b"401" in status_line
+    finally:
+        stop(server)
+
+
+def test_non_utf8_body_is_rejected(client: Client) -> None:
+    reply = client.request(
+        "POST",
+        "/_auth/login",
+        b"user=admin&password=\xff\xfe\x00",
+        {"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert reply.status == 401
+
+
+def test_concurrent_failures_share_one_bucket(client: Client, server: FormAuthServer) -> None:
+    statuses: list[int] = []
+    lock = threading.Lock()
+
+    def attempt() -> None:
+        status = client.login("admin", "wrong", ip="203.0.113.7").status
+        with lock:
+            statuses.append(status)
+
+    threads = [threading.Thread(target=attempt) for _ in range(12)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert set(statuses) <= {401, 429}
+    assert 429 in statuses
+    assert server.app.limiter.size() == 1
+
+
+# -- credential store ------------------------------------------------------
+def test_htpasswd_reload_picks_up_a_new_password(client: Client, htpasswd: Path) -> None:
+    assert client.login("admin", "correct-horse").status == 302
+    make_htpasswd(htpasswd, {"admin": "new-password"})
+    assert client.login("admin", "correct-horse").status == 401
+    assert client.login("admin", "new-password").status == 302
+
+
+def test_reload_ignores_comments_and_blank_lines(client: Client, htpasswd: Path) -> None:
+    original = htpasswd.read_text(encoding="utf-8")
+    htpasswd.write_text("# managed by hand\n\n" + original, encoding="utf-8")
+    assert client.login("admin", "correct-horse").status == 302
+
+
+def test_unknown_user_costs_about_the_same_as_a_wrong_password(client: Client) -> None:
+    # Warm up: the unknown-user path builds its dummy hash once, on first use.
+    client.login("warmup-user", "x")
+
+    def elapsed(user: str) -> float:
+        start_at = time.perf_counter()
+        client.login(user, "definitely-wrong", ip="203.0.113.200")
+        return time.perf_counter() - start_at
+
+    unknown = elapsed("no-such-user")
+    wrong = elapsed("admin")
+    assert unknown > 0
+    assert wrong > 0
+    # A very loose bound: this catches "return False early" regressions, not jitter.
+    assert 0.2 < unknown / wrong < 5.0
+
+
+# -- IPv6 ------------------------------------------------------------------
+class _IPv6Server(FormAuthServer):
+    address_family = socket.AF_INET6
+
+
+def test_ipv6_peer_is_served_and_trusted(cfg: Config) -> None:
+    unused = build_server(replace(cfg, port=0), secret=SECRET)
+    server = _IPv6Server(("::1", 0), unused.app)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = Client(server, host="::1")
+        reply = client.login("admin", "correct-horse", ip="203.0.113.7")
+        assert reply.status == 302
+        assert (
+            client.request("GET", "/check", headers={"Cookie": client.cookies(reply)}).status == 200
+        )
+    finally:
+        stop(server)
+        unused.server_close()
+
+
+# -- public release hygiene -------------------------------------------------
+PRIVATE_MARKERS = (
+    "cowpun",
+    "ding-",
+    "/etc/caddy/auth",
+    "/srv/formauth",
+    "tinyauth",
+    "the owner",
+)
+SKIP_DIRS = {".git", ".pytest_cache", ".ruff_cache", ".mypy_cache", "__pycache__", "fixtures"}
+TEXT_SUFFIXES = {".py", ".md", ".toml", ".yml", ".yaml", ".html", ".sh", ".j2", ".txt"}
+
+
+def test_repository_carries_no_private_identifiers() -> None:
+    offenders: list[str] = []
+    for path in REPO_ROOT.rglob("*"):
+        if not path.is_file() or path.suffix not in TEXT_SUFFIXES:
+            continue
+        if SKIP_DIRS & set(path.relative_to(REPO_ROOT).parts):
+            continue
+        if path.name == Path(__file__).name:
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace").lower()
+        for marker in PRIVATE_MARKERS:
+            if marker.lower() in text:
+                offenders.append(f"{path.relative_to(REPO_ROOT)}: {marker}")
+    assert offenders == []
