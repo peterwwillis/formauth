@@ -4,13 +4,15 @@
   "description": "protocol_version is not set, so BaseHTTPRequestHandler defaults to HTTP/1.0: every response closes the connection and the proxy opens a new TCP connection for each gated request.\n\nSetting protocol_version = \"HTTP/1.1\" allows keep-alive (Content-Length is already always sent). It is wire-visible (response headers), so it needs a minor version bump and a note.",
   "type": "task",
   "priority": 3,
-  "status": "open",
+  "status": "closed",
   "tags": [
     "http",
     "performance"
   ],
   "created_at": "2026-11-28T06:44:32.611442018Z",
-  "updated_at": "2026-11-28T06:44:32.611442018Z",
-  "version": 1,
-  "hash": "13be5ca56c9acfdbebf80f763963f01701dfc67e9a97c52fcb820ebb9fb9c8f6"
+  "updated_at": "2026-11-28T08:22:58.958010731Z",
+  "closed_at": "2026-11-28T08:22:58.95801061Z",
+  "closed_reason": "Resolved in 0.2.0 (9dbeb14): protocol_version = HTTP/1.1; every response is Content-Length framed and a request body that was not read forces Connection: close, so keep-alive cannot desync. The busy 503 no longer says HTTP/1.0. New keep-alive test plus e2e.",
+  "version": 2,
+  "hash": "794cc5a63054a654799c2297a7de9904ee4bc803adec33589c012b56c4d2afd9"
 }
