@@ -1,0 +1,16 @@
+{
+  "id": "ding-ad210952",
+  "title": "Serve HTTP/1.1 so the proxy can keep connections alive",
+  "description": "protocol_version is not set, so BaseHTTPRequestHandler defaults to HTTP/1.0: every response closes the connection and the proxy opens a new TCP connection for each gated request.\n\nSetting protocol_version = \"HTTP/1.1\" allows keep-alive (Content-Length is already always sent). It is wire-visible (response headers), so it needs a minor version bump and a note.",
+  "type": "task",
+  "priority": 3,
+  "status": "open",
+  "tags": [
+    "http",
+    "performance"
+  ],
+  "created_at": "2026-11-28T06:44:32.611442018Z",
+  "updated_at": "2026-11-28T06:44:32.611442018Z",
+  "version": 1,
+  "hash": "13be5ca56c9acfdbebf80f763963f01701dfc67e9a97c52fcb820ebb9fb9c8f6"
+}
