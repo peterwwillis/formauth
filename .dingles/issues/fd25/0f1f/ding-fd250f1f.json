@@ -4,14 +4,16 @@
   "description": "cookie_domain is passed straight into Set-Cookie with no validation. A value such as example.com:8443, \" example.com\", a trailing slash, or an empty label produces a header browsers silently ignore, so the gate answers 401 forever (login loop) with no diagnostic anywhere.\n\nFix: validate at startup - strip one leading dot, require a dotted name of non-empty [A-Za-z0-9-] labels, reject : / ; whitespace and empty labels - and report it as the usual one-line ConfigError.",
   "type": "task",
   "priority": 2,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "tags": [
     "cookies",
     "config"
   ],
   "created_at": "2026-11-28T06:44:32.08502153Z",
-  "updated_at": "2026-11-28T06:44:58.406507245Z",
-  "version": 2,
-  "hash": "73e88b3812a5b0aab1d5bb528af5ab363e7dc08f9ab8815851766f771593cbfa"
+  "updated_at": "2026-11-28T06:52:42.379691187Z",
+  "closed_at": "2026-11-28T06:52:42.379691027Z",
+  "closed_reason": "cookie_domain is normalised and validated in Config.__post_init__ and in the env/file converters: one leading dot is stripped, labels must be [A-Za-z0-9-] with alphanumeric ends and 1-63 chars, at most 253 chars, and values with a port, scheme, path, whitespace or empty labels are refused with the usual one-line ConfigError instead of producing a Set-Cookie the browser drops.\n\nEvidence (77932ae): tests/test_config.py::test_cookie_domain_accepts_domains, ::test_cookie_domain_strips_one_leading_dot, ::test_cookie_domain_rejects_values_a_browser_would_discard (8 cases incl. example.com:8443), ::test_cookie_domain_is_validated_from_env_and_file.",
+  "version": 3,
+  "hash": "da452b0476bab75642ebe1a6e2f183e11d3ca173b65a4fe67b29451178755122"
 }
