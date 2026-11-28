@@ -7,6 +7,7 @@ to be coordinated in the same breath.
 from __future__ import annotations
 
 import re
+import socket
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -15,6 +16,7 @@ import pytest
 
 from conftest import Client, Reply, make_htpasswd, start, stop
 from formauth.config import Config
+from formauth.http import FormAuthServer
 from formauth.views import safe_next
 
 
@@ -230,6 +232,73 @@ def test_missing_or_garbage_length_is_401(client: Client, length: str) -> None:
     assert "Invalid username or password." in reply.body
 
 
+# -- request framing -------------------------------------------------------
+def _raw(port: int, payload: bytes, *, shutdown_write: bool = False) -> str:
+    """Send bytes and read until the server closes (it speaks HTTP/1.0)."""
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        sock.sendall(payload)
+        if shutdown_write:
+            sock.shutdown(socket.SHUT_WR)
+        reply = b""
+        while True:
+            block = sock.recv(4096)
+            if not block:
+                break
+            reply += block
+    return reply.decode("utf-8", "replace")
+
+
+def _chunked_request(body: bytes, path: str = "/_auth/login") -> bytes:
+    head = (
+        f"POST {path} HTTP/1.1\r\n"
+        "Host: gate.invalid\r\n"
+        "Content-Type: application/x-www-form-urlencoded\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n"
+    ).encode()
+    framed = b""
+    for index in range(0, len(body), 7):  # several chunks, not just one
+        part = body[index : index + 7]
+        framed += f"{len(part):x}\r\n".encode() + part + b"\r\n"
+    return head + framed + b"0\r\n\r\n"
+
+
+def test_chunked_login_body_is_accepted(server: FormAuthServer) -> None:
+    """A hop that re-chunks the form POST must not break login."""
+    body = b"user=admin&password=correct-horse&next=/deep/path"
+    reply = _raw(server.server_address[1], _chunked_request(body))
+    assert " 302 " in reply.splitlines()[0]
+    assert "Set-Cookie" in reply
+    assert "formauth=" in reply
+
+
+def test_chunked_wrong_password_is_still_401(server: FormAuthServer) -> None:
+    reply = _raw(server.server_address[1], _chunked_request(b"user=admin&password=nope"))
+    assert " 401 " in reply.splitlines()[0]
+    assert "Invalid username or password." in reply
+
+
+def test_chunked_body_over_the_limit_is_refused(
+    server: FormAuthServer, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = b"user=admin&password=" + b"x" * 9000
+    reply = _raw(server.server_address[1], _chunked_request(body))
+    assert " 401 " in reply.splitlines()[0]
+
+
+def test_transfer_encoding_we_cannot_frame_is_refused(server: FormAuthServer) -> None:
+    payload = b"POST /_auth/login HTTP/1.1\r\nHost: gate.invalid\r\nTransfer-Encoding: gzip\r\n\r\n"
+    reply = _raw(server.server_address[1], payload)
+    assert " 401 " in reply.splitlines()[0]
+
+
+def test_truncated_body_is_refused(server: FormAuthServer) -> None:
+    payload = (
+        b"POST /_auth/login HTTP/1.1\r\nHost: gate.invalid\r\nContent-Length: 100\r\n\r\nuser=admin"
+    )
+    reply = _raw(server.server_address[1], payload, shutdown_write=True)
+    assert " 401 " in reply.splitlines()[0]
+
+
 # -- cookie validity -------------------------------------------------------
 def test_expired_cookie_is_rejected(client: Client) -> None:
     payload = f"admin.{int(time.time()) - 5}"
@@ -308,6 +377,7 @@ def test_documented_defaults() -> None:
     assert config.lockout == 900
     assert config.cookie_name == "formauth"
     assert config.max_body == 8192
+    assert config.max_connections == 1024
     assert config.bind == "127.0.0.1"
     # Loopback only: a forwarded header is believed only when asked for.
     assert config.is_trusted_proxy("127.0.0.1")

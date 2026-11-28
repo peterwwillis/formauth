@@ -126,6 +126,19 @@ entry would let a client pick its own rate-limit bucket and forge the address in
 the log on those proxies; the right-most untrusted entry cannot be chosen by the
 client.
 
+## Bodies and connections
+
+Login bodies are framed by `Content-Length` **or** by `Transfer-Encoding:
+chunked`; either way they are bounded by the 8192-byte limit, and an oversized or
+truncated body is refused without being read. A framing we cannot parse
+(`Transfer-Encoding: gzip`, or a `chunked` token that is not last) is refused
+rather than guessed at.
+
+`max_connections` caps how many requests are in flight at once. Past that the
+gate answers `503` with `Retry-After` instead of starting another thread, so a
+burst of slow clients cannot exhaust the process. The health probe is a request
+like any other, so a saturated gate reports unhealthy rather than lying.
+
 ## Configuring the paths and the proxy together
 
 The four paths are configurable because a deployment may want the gate mounted

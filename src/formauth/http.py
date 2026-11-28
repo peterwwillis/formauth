@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import contextlib
 import socket
+import threading
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import cast
+from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
 from .config import Config, normalise_ip, read_secret
@@ -21,6 +22,10 @@ from .log import log
 from .rate_limit import RateLimiter
 from .session import SessionCodec
 from .views import ERROR_BAD_CREDENTIALS, ERROR_LOCKED_OUT, render_form, safe_next
+
+#: Longest chunk-size line or trailer we will read (the grammar allows more,
+#: nothing legitimate needs it).
+_MAX_CHUNK_LINE = 1024
 
 
 @dataclass
@@ -49,7 +54,45 @@ class FormAuthServer(ThreadingHTTPServer):
         # deployment can choose loopback, a wildcard, or IPv6.
         self.address_family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
         self.app = app
+        # One slot per in-flight request. A silent or slow client holds its slot
+        # only until the socket timeout, but without a cap a burst of them would
+        # still mean an unbounded number of threads.
+        self._slots = threading.BoundedSemaphore(app.config.max_connections)
         super().__init__(address, Handler)
+
+    # typeshed types ``request`` as ``_socket.socket | tuple[bytes, _socket.socket]``
+    # for unix-domain servers; this one is TCP only, so it is narrowed back.
+    def process_request(self, request: Any, client_address: Any) -> None:
+        connection = cast(socket.socket, request)
+        if not self._slots.acquire(blocking=False):
+            self._refuse_busy(connection)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            # The thread never started, so its slot would leak otherwise.
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+    def _refuse_busy(self, request: socket.socket) -> None:
+        """Answer 503 immediately rather than queueing another thread."""
+        body = b"busy\n"
+        response = (
+            b"HTTP/1.0 503 Service Unavailable\r\n"
+            b"Retry-After: 1\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n"
+            b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+            b"Connection: close\r\n\r\n" + body
+        )
+        with contextlib.suppress(OSError):
+            request.sendall(response)
+        self.shutdown_request(request)
 
     def server_bind(self) -> None:
         # A wildcard IPv6 listener also answers IPv4, arriving as
@@ -184,18 +227,16 @@ class Handler(BaseHTTPRequestHandler):
             self._form(429, ERROR_LOCKED_OUT, {"Retry-After": str(remaining)})
             return
 
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            length = 0
-        if length <= 0 or length > self.app.config.max_body:
-            # Never read an oversized or nonsensical body.
+        body = self._read_body()
+        if body is None:
+            # Oversized, truncated, or framed in a way we do not parse: refuse
+            # without reading any further and without counting a failure.
             self._form(401, ERROR_BAD_CREDENTIALS)
             return
 
         try:
-            form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
-        except (UnicodeDecodeError, ValueError):
+            form = parse_qs(body.decode("utf-8", "replace"))
+        except ValueError:
             self._form(401, ERROR_BAD_CREDENTIALS)
             return
 
@@ -224,6 +265,56 @@ class Handler(BaseHTTPRequestHandler):
             self._form(429, ERROR_LOCKED_OUT, {"Retry-After": str(locked)})
         else:
             self._form(401, ERROR_BAD_CREDENTIALS)
+
+    def _read_body(self) -> bytes | None:
+        """The request body, framed by ``Content-Length`` or by chunked encoding.
+
+        ``None`` means refuse it. Either framing is bounded by ``max_body`` and an
+        oversized body is never read into memory.
+        """
+        encoding = self.headers.get("Transfer-Encoding", "")
+        if encoding:
+            tokens = [token.strip().lower() for token in encoding.split(",") if token.strip()]
+            # Anything else (gzip, or a chunked token that is not last) we cannot
+            # frame, so we cannot parse the form.
+            if tokens[-1:] != ["chunked"]:
+                return None
+            return self._read_chunked()
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return None
+        if length <= 0 or length > self.app.config.max_body:
+            return None
+        data = self.rfile.read(length)
+        return data if len(data) == length else None
+
+    def _read_chunked(self) -> bytes | None:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            line = self.rfile.readline(_MAX_CHUNK_LINE)
+            if not line:
+                return None
+            try:
+                size = int(line.split(b";", 1)[0].strip(), 16)
+            except ValueError:
+                return None
+            if size == 0:
+                # Trailers, then the blank line that ends the body.
+                while True:
+                    trailer = self.rfile.readline(_MAX_CHUNK_LINE)
+                    if not trailer or not trailer.strip():
+                        return b"".join(chunks)
+            if size < 0 or total + size > self.app.config.max_body:
+                return None
+            data = self.rfile.read(size)
+            if len(data) != size:
+                return None
+            chunks.append(data)
+            total += size
+            self.rfile.readline(_MAX_CHUNK_LINE)  # the CRLF that ends the chunk
 
     def _logout(self, next_uri: str) -> None:
         """Clear the cookie for the whole parent domain and send the visitor on."""

@@ -56,6 +56,7 @@ _INT_RANGES: dict[str, tuple[int, int | None]] = {
     "failure_window": (1, None),
     "lockout": (1, None),
     "max_tracked_ips": (1, None),
+    "max_connections": (1, None),
 }
 _FLOAT_FIELDS = {"socket_timeout"}
 _IP_FIELDS = {"bind"}
@@ -217,6 +218,16 @@ class Config:
         metadata={
             "env": "FORMAUTH_LOGOUT_ALIASES",
             "doc": "Extra paths that clear the cookie (comma separated).",
+        },
+    )
+    max_connections: int = field(
+        default=1024,
+        metadata={
+            "env": "FORMAUTH_MAX_CONNECTIONS",
+            "doc": (
+                "Concurrent requests served at once; beyond this the gate answers "
+                "`503` with `Retry-After` instead of starting another thread."
+            ),
         },
     )
     #: Not configurable: part of the wire contract.

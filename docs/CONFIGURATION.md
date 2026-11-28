@@ -48,6 +48,7 @@ health_path = "/healthz"
 | `FORMAUTH_HEALTH_PATH` | `health_path` | `/healthz` | Unauthenticated health path. Keep it on loopback; if the proxy exposes it too, it is gated like everything else. |
 | `FORMAUTH_LOGIN_ALIASES` | `login_aliases` | `/login` | Extra paths the login form is accepted on (comma separated). |
 | `FORMAUTH_LOGOUT_ALIASES` | `logout_aliases` | `/logout` | Extra paths that clear the cookie (comma separated). |
+| `FORMAUTH_MAX_CONNECTIONS` | `max_connections` | `1024` | Concurrent requests served at once; beyond this the gate answers `503` with `Retry-After` instead of starting another thread. |
 
 Select the file with `--config PATH` or with `FORMAUTH_CONFIG` (which is the
 only setting that has no file key — it is how the file is found).
@@ -116,6 +117,19 @@ client. That matters because proxies differ — Caddy replaces
 entry would let a client pick its own rate-limit bucket and forge the address in
 the log on those proxies; the right-most untrusted entry cannot be chosen by the
 client.
+
+## Bodies and connections
+
+Login bodies are framed by `Content-Length` **or** by `Transfer-Encoding:
+chunked`; either way they are bounded by the 8192-byte limit, and an oversized or
+truncated body is refused without being read. A framing we cannot parse
+(`Transfer-Encoding: gzip`, or a `chunked` token that is not last) is refused
+rather than guessed at.
+
+`max_connections` caps how many requests are in flight at once. Past that the
+gate answers `503` with `Retry-After` instead of starting another thread, so a
+burst of slow clients cannot exhaust the process. The health probe is a request
+like any other, so a saturated gate reports unhealthy rather than lying.
 
 ## Configuring the paths and the proxy together
 

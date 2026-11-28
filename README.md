@@ -158,6 +158,7 @@ Formauth environment variables:
 | `FORMAUTH_HTPASSWD` | `htpasswd_path` | `/run/formauth/htpasswd` | bcrypt htpasswd file, mount it read-only |
 | `FORMAUTH_SECRET` | `secret_path` | `/run/formauth/secret` | HMAC key file, at least 32 bytes |
 | `FORMAUTH_TRUSTED_PROXIES` | `trusted_proxies` | `loopback` | peers whose `X-Forwarded-*` headers are believed |
+| `FORMAUTH_MAX_CONNECTIONS` | `max_connections` | `1024` | in-flight requests before the gate answers `503` |
 | `FORMAUTH_CHECK_PATH` | `check_path` | `/check` | path the proxy clones requests to |
 | `FORMAUTH_LOGIN_PATH` | `login_path` | `/_auth/login` | path the form posts to |
 | `FORMAUTH_LOGOUT_PATH` | `logout_path` | `/_auth/logout` | path that clears the cookie |

@@ -146,6 +146,44 @@ def test_limiter_keeps_a_locked_client_locked(monkeypatch: pytest.MonkeyPatch) -
 
 
 # -- connection handling ---------------------------------------------------
+def test_connection_cap_answers_503(cfg: Config) -> None:
+    """Saturation must not mean an unbounded number of threads."""
+    server = start(replace(cfg, port=0, max_connections=1, socket_timeout=2))
+    port = server.server_address[1]
+    holder = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        # A body that never arrives pins the single slot deterministically.
+        holder.sendall(b"POST /_auth/login HTTP/1.0\r\nHost: gate\r\nContent-Length: 5\r\n\r\n")
+
+        refused = ""
+        for _ in range(20):
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as second:
+                second.settimeout(5)
+                second.sendall(b"GET /healthz HTTP/1.0\r\nHost: gate\r\n\r\n")
+                data = second.recv(4096).decode("utf-8", "replace")
+            refused = data.splitlines()[0] if data else ""
+            if " 503 " in refused:
+                break
+            time.sleep(0.05)
+        assert " 503 " in refused, refused
+        assert "Retry-After" in data
+    finally:
+        holder.close()
+
+    # The slot is released once that request finishes.
+    client = Client(server)
+    try:
+        status = 0
+        for _ in range(40):
+            status = client.request("GET", "/healthz").status
+            if status == 200:
+                break
+            time.sleep(0.05)
+        assert status == 200
+    finally:
+        stop(server)
+
+
 def test_silent_client_is_disconnected(cfg: Config) -> None:
     server = start(replace(cfg, port=0, socket_timeout=0.15))
     try:

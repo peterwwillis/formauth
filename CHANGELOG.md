@@ -16,6 +16,13 @@ behaves byte-for-byte as the implementation it replaces.
   file whose keys are the `Config` field names. Precedence is defaults < file <
   environment. Unknown keys are refused rather than ignored, and every value is
   type-checked and range-checked before the server starts.
+- **Chunked login bodies.** A form POST framed with `Transfer-Encoding: chunked`
+  is now parsed (bounded by the same 8192-byte limit) instead of being refused
+  for having no `Content-Length`, so a hop that re-chunks the body no longer
+  makes login impossible. Framings that cannot be parsed are still refused.
+- **`max_connections` (default `1024`).** Concurrent requests are capped: past
+  the cap the gate answers `503` with `Retry-After` instead of starting another
+  thread, so a burst of slow clients cannot exhaust the process.
 - **`bind` (default `127.0.0.1`).** The listen address is configuration, not a
   hard-coded wildcard. The package defaults to loopback so a gate is never on a
   network by accident; the image states `0.0.0.0` explicitly because a container
