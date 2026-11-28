@@ -1,0 +1,16 @@
+{
+  "id": "ding-7063608a",
+  "title": "Bound concurrent connections to avoid thread exhaustion",
+  "description": "ThreadingHTTPServer with daemon_threads and block_on_close=False has no limit on concurrent connections: the socket timeout bounds how long a silent connection lives, not how many exist. 10k slow connections means 10k threads.\n\nThis assumes homelab traffic levels. If not, add a connection semaphore (answer 503 when saturated) or document the assumption and the expected request rate.",
+  "type": "task",
+  "priority": 2,
+  "status": "open",
+  "tags": [
+    "http",
+    "resilience"
+  ],
+  "created_at": "2026-11-28T06:44:32.505730561Z",
+  "updated_at": "2026-11-28T06:44:32.505730561Z",
+  "version": 1,
+  "hash": "b40bc1788ca0ea33d7bdd4b7a43028522dee85a3a4a46792b3240fb8bd78b643"
+}
