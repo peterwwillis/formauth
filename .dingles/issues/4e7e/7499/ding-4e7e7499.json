@@ -1,0 +1,17 @@
+{
+  "id": "ding-4e7e7499",
+  "title": "Image runs as root and cannot run under restricted PodSecurity/OpenShift",
+  "description": "The image runs as root on purpose: the htpasswd file and HMAC key are mounted 0600 root:root and the port is loopback-published. Restricted PodSecurity and OpenShift restricted SCC refuse a root image outright, so the container cannot run there at all.\n\nNeeds a coordinated deployment change: own the files 0640 root:formauth on the host, set USER formauth in the image, support arbitrary UIDs (fsGroup / group_add), and document the exact modes. Wire-invisible but deployment-visible.",
+  "type": "task",
+  "priority": 3,
+  "status": "open",
+  "tags": [
+    "container",
+    "security",
+    "deployment"
+  ],
+  "created_at": "2026-11-28T06:44:33.060241694Z",
+  "updated_at": "2026-11-28T06:44:33.060241694Z",
+  "version": 1,
+  "hash": "b896113b3d7daf069f46ce4cc5b0f15e95c1676d1eddc4829c8647fdddf44fe3"
+}
