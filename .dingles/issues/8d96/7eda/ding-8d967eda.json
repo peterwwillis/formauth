@@ -1,0 +1,16 @@
+{
+  "id": "ding-8d967eda",
+  "title": "Health check goes through http_proxy and fails in proxied environments",
+  "description": "The `--healthcheck` probe uses urllib.request.urlopen (src/formauth/__main__.py:93), whose default opener honours http_proxy/HTTP_PROXY. Verified: with http_proxy set, the proxy receives\n\n    GET http://127.0.0.1:9/probe HTTP/1.1\n\nIn any environment that injects proxy variables (corporate clusters, CI images, some base images), the container HEALTHCHECK can never pass: the container is permanently unhealthy, and a compose stack with depends_on: service_healthy will not start at all. It also sends the internal health URL to the proxy.\n\nFix: build the opener with an empty ProxyHandler (never proxy loopback), and add a regression test that a listening proxy socket sees no request.",
+  "type": "bug",
+  "priority": 1,
+  "status": "open",
+  "tags": [
+    "healthcheck",
+    "proxy"
+  ],
+  "created_at": "2026-11-28T06:44:31.888777465Z",
+  "updated_at": "2026-11-28T06:44:31.888777465Z",
+  "version": 1,
+  "hash": "6225f749abcadee919c411d25775f7762d3406c0f7b1001b08d775ddbc0e3289"
+}
