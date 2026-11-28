@@ -1,0 +1,16 @@
+{
+  "id": "ding-b3aae752",
+  "title": "Decide how non-canonical request paths are handled",
+  "description": "Paths are compared exactly: urlparse(self.path).path compared with == / in against check_path, login_paths, logout_paths, health_path. So /_auth/login/, /_AUTH/Login and //_auth/login all answer 404, and a visitor who adds a trailing slash to the form action gets nothing.\n\nEither normalise (strip a trailing slash, collapse duplicate slashes, decide on case sensitivity) or keep exact matching and document it as deliberate. This is wire-visible for the affected requests, so it needs a decision and a CHANGELOG entry rather than a quiet fix.",
+  "type": "task",
+  "priority": 2,
+  "status": "open",
+  "tags": [
+    "http",
+    "paths"
+  ],
+  "created_at": "2026-11-28T06:44:32.291289948Z",
+  "updated_at": "2026-11-28T06:44:32.291289948Z",
+  "version": 1,
+  "hash": "c996ba53ab3218954cb28f4853f96b4de191ee1a7e4abb4fc26bee4ce5cb1ce1"
+}
