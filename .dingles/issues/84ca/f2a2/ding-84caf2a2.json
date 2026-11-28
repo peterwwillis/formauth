@@ -4,7 +4,7 @@
   "description": "Handler._client_ip takes the FIRST X-Forwarded-For element (src/formauth/http.py:83). That is only correct when the proxy REPLACES the header.\n\nVerified with the e2e stack: Caddy replaces it, so three different forged X-Forwarded-For values still tripped the lockout at 429 and the log showed the real client (172.21.0.1).\n\nNot true for proxies that append, including the nginx snippet in our own README ($proxy_add_x_forwarded_for = \"$http_x_forwarded_for, $remote_addr\") and HAProxy option forwardfor. There the first element is attacker-supplied, so a client can pick its own rate-limit bucket (lockout bypass) and forge the address written to the log.\n\nFix: walk the header from the right, skip entries that are trusted proxies, and take the first untrusted address as the client; fall back to the socket peer when nothing parses. Update the nginx snippet to overwrite (proxy_set_header X-Forwarded-For $remote_addr) with an explanation.",
   "type": "bug",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "tags": [
     "trusted-proxies",
@@ -12,7 +12,9 @@
     "security"
   ],
   "created_at": "2026-11-28T06:44:31.98589809Z",
-  "updated_at": "2026-11-28T06:44:58.29315034Z",
-  "version": 2,
-  "hash": "d8830ee014f1258f0b2780346cb5ee66a21be8afdd35c65cb00893bf3e6d6241"
+  "updated_at": "2026-11-28T06:52:42.266717951Z",
+  "closed_at": "2026-11-28T06:52:42.266717791Z",
+  "closed_reason": "Handler._client_ip now walks X-Forwarded-For right to left, skipping every hop that is a trusted proxy, and returns the first untrusted address; unparsable entries are skipped and the socket peer is the fallback. The nginx snippets and docs explain replace-vs-append. Verified that Caddy replaces the header (e2e showed forged values ignored), so both proxy styles now key the limiter on the client.\n\nEvidence (77932ae): tests/test_security.py::test_forged_prefix_cannot_choose_its_own_bucket (forged prefix + real client last -\u003e 429 on the third attempt) and ::test_forwarded_for_skips_the_proxy_appended_hop (proxy address appended, real client before it -\u003e 429). Existing single-hop tests still pass, and e2e/run.sh passes in both scenarios.",
+  "version": 3,
+  "hash": "8a8460bb057389ad4617381d4cc31cea106c7bc30cb54ddcef6b030edf7d0129"
 }
