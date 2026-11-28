@@ -4,14 +4,16 @@
   "description": "The `--healthcheck` probe uses urllib.request.urlopen (src/formauth/__main__.py:93), whose default opener honours http_proxy/HTTP_PROXY. Verified: with http_proxy set, the proxy receives\n\n    GET http://127.0.0.1:9/probe HTTP/1.1\n\nIn any environment that injects proxy variables (corporate clusters, CI images, some base images), the container HEALTHCHECK can never pass: the container is permanently unhealthy, and a compose stack with depends_on: service_healthy will not start at all. It also sends the internal health URL to the proxy.\n\nFix: build the opener with an empty ProxyHandler (never proxy loopback), and add a regression test that a listening proxy socket sees no request.",
   "type": "bug",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "tags": [
     "healthcheck",
     "proxy"
   ],
   "created_at": "2026-11-28T06:44:31.888777465Z",
-  "updated_at": "2026-11-28T06:44:58.180388888Z",
-  "version": 2,
-  "hash": "a5d81abd148ce862628474178ef2435da91fe0c8dc240ddba40576db035f85de"
+  "updated_at": "2026-11-28T06:52:42.151916811Z",
+  "closed_at": "2026-11-28T06:52:42.15191658Z",
+  "closed_reason": "The probe now uses an opener built with an empty ProxyHandler (_OPENER in src/formauth/__main__.py), so http_proxy/HTTP_PROXY cannot route the loopback health check.\n\nEvidence (77932ae): tests/test_health.py::test_health_probe_never_uses_an_http_proxy listens on a socket, points http_proxy and HTTP_PROXY at it, probes a closed port, and asserts the proxy receives nothing and the probe exits 1. Before the fix the same test observed GET http://127.0.0.1:9/probe arriving at the proxy.",
+  "version": 3,
+  "hash": "c02b7a9eea72cbb57e16709bd39a3d6ac0f867576ffe31d338adc0146d1afa7c"
 }
