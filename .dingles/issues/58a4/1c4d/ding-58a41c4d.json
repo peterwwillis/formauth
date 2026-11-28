@@ -4,13 +4,15 @@
   "description": "main() installs signal handlers with signal.signal (src/formauth/__main__.py:114), which raises ValueError when called from anything other than the main thread. That only matters for embedding (tests, an in-process supervisor), and the fix is a cheap guard plus a comment.",
   "type": "task",
   "priority": 3,
-  "status": "open",
+  "status": "closed",
   "tags": [
     "cli",
     "robustness"
   ],
   "created_at": "2026-11-28T06:44:32.948519588Z",
-  "updated_at": "2026-11-28T06:44:32.948519588Z",
-  "version": 1,
-  "hash": "e69ea5cfb223eab36580ac94b2b174e8eaaefb777320c4ed9b347107e50ba054"
+  "updated_at": "2026-11-28T08:23:02.660730164Z",
+  "closed_at": "2026-11-28T08:23:02.660730064Z",
+  "closed_reason": "Resolved in 0.2.0 (9dbeb14): _install_signal_handlers logs once and returns when not on the main thread; covered by a test that installs from a worker thread.",
+  "version": 2,
+  "hash": "d8aac2b12683ca1cf2d07d77aa5e13876d22cdb5b4beb4a48f9be72cb7590572"
 }
