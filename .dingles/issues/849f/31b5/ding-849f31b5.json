@@ -4,13 +4,15 @@
   "description": "CredentialStore.verify returns False when bcrypt raises ValueError, so an htpasswd line using a non-bcrypt format ($apr1$, {SHA}, crypt) looks exactly like a wrong password forever, with no diagnostic. The bcrypt cost comes from the file, so a pathological cost factor blocks a request thread for minutes; passwords longer than 72 bytes are silently truncated.\n\nFix: validate the digest format at load and log one line naming the offending user/line (never the hash), cap the accepted cost factor, and document the 72-byte limit.",
   "type": "task",
   "priority": 3,
-  "status": "open",
+  "status": "closed",
   "tags": [
     "credentials",
     "htpasswd"
   ],
   "created_at": "2026-11-28T06:44:32.836341783Z",
-  "updated_at": "2026-11-28T06:44:32.836341783Z",
-  "version": 1,
-  "hash": "b395e86334901d14c4dd0ee0315c12c8a1f725c13feb286dc7118c0bd3eecb7d"
+  "updated_at": "2026-11-28T08:22:59.069223705Z",
+  "closed_at": "2026-11-28T08:22:59.069223264Z",
+  "closed_reason": "Resolved in 0.2.0 (9dbeb14): digests are validated at load; non-bcrypt formats and costs outside 04-14 are refused with one log line naming user and line (never the hash). The 72-byte bcrypt limit is documented in docs/DEPLOYMENT.md.",
+  "version": 2,
+  "hash": "5e6092d7ed742fbf8f822d5c6316583dc3012478db05048767df86aab64f97d9"
 }
