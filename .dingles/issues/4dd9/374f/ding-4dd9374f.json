@@ -4,14 +4,16 @@
   "description": "Config.is_trusted_proxy compares network.version == parsed.version (src/formauth/config.py:227), so an IPv4-mapped IPv6 peer never matches the IPv4 ranges:\n\n    Config().is_trusted_proxy(\"::ffff:127.0.0.1\") -\u003e False        (verified)\n    ipaddress.ip_address(\"::ffff:127.0.0.1\") in ip_network(\"127.0.0.0/8\") -\u003e False\n\nToday this is latent (the server binds 0.0.0.0/AF_INET), but it becomes a live trap as soon as the bind setting allows :: or a dual-stack listener, or a proxy connects over an IPv4-mapped address: X-Forwarded-* would be silently ignored, collapsing every client into one rate-limit bucket and logging the proxy address.\n\nFix: normalise parsed.ipv4_mapped to the v4 address before matching, in is_trusted_proxy and for X-Forwarded-For candidates in Handler._client_ip.",
   "type": "bug",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "tags": [
     "trusted-proxies",
     "ipv6"
   ],
   "created_at": "2026-11-28T06:44:13.385375228Z",
-  "updated_at": "2026-11-28T06:44:58.068094044Z",
-  "version": 2,
-  "hash": "eae498be498347a88561f4a9ed6f500fb2a5188c1a0615c60e6d8f8700c6827b"
+  "updated_at": "2026-11-28T06:52:42.041129274Z",
+  "closed_at": "2026-11-28T06:52:42.041129164Z",
+  "closed_reason": "normalise_ip() folds IPv4-mapped IPv6 (::ffff:127.0.0.1) to IPv4 and is used by Config.is_trusted_proxy and Handler._client_ip, so a dual-stack listener or an IPv4-mapped proxy peer is matched against the IPv4 ranges instead of being treated as untrusted.\n\nEvidence (77932ae): tests/test_config.py::test_ipv4_mapped_peers_are_trusted asserts ::ffff:127.0.0.1 is trusted by the loopback default and ::ffff:10.1.2.3 / ::ffff:172.17.0.1 by private, while ::ffff:203.0.113.7 is not.",
+  "version": 3,
+  "hash": "06ead88f3224cf4a3adb8263cd6ab6fcea182e86c98bf09a36a9fcb4d0376a10"
 }
