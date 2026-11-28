@@ -4,13 +4,15 @@
   "description": "The rate limiter and its lockouts live in process memory. N replicas behind a load balancer allow N times the attempts, a restart clears every lockout, and there is no way to see or share state. Acceptable for a single-node homelab deployment, wrong for anything replicated.\n\nOut of scope unless HA is wanted: document the single-node requirement, or design a shared store later.",
   "type": "task",
   "priority": 4,
-  "status": "open",
+  "status": "closed",
   "tags": [
     "rate-limit",
     "ha"
   ],
   "created_at": "2026-11-28T06:44:33.169917142Z",
-  "updated_at": "2026-11-28T06:44:33.169917142Z",
-  "version": 1,
-  "hash": "7058823843f2507f4c03fdc6fe90435f074381c8b4107b7f30323c9ae58048cd"
+  "updated_at": "2026-11-28T08:23:02.771701352Z",
+  "closed_at": "2026-11-28T08:23:02.771701222Z",
+  "closed_reason": "Resolved in 0.2.0 (9dbeb14) as a documented limitation: docs/DEPLOYMENT.md has a One process, one node section (N replicas allow N times the attempts, restart clears lockouts, no shared state) and CHANGELOG lists replication as unsupported until a shared store exists.",
+  "version": 2,
+  "hash": "3f8b5ac8296ecd401966c57401ec6c00e4e7cd21a7296a0965ff4dd14a20b8fe"
 }
