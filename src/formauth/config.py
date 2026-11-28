@@ -49,18 +49,24 @@ _Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 #: One DNS label: alphanumeric at both ends, hyphens inside, at most 63 chars.
 _DOMAIN_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 
+#: RFC 6265 cookie-name token. A name a browser would reject turns every login
+#: into a form that is posted and never remembered, with no diagnostic.
+_COOKIE_TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
 _INT_RANGES: dict[str, tuple[int, int | None]] = {
     "port": (0, 65535),
     "lifetime": (1, None),
     "max_failures": (1, None),
+    "max_ip_failures": (1, None),
     "failure_window": (1, None),
     "lockout": (1, None),
+    "user_lockout": (1, None),
     "max_tracked_ips": (1, None),
     "max_connections": (1, None),
 }
 _FLOAT_FIELDS = {"socket_timeout"}
 _IP_FIELDS = {"bind"}
-_STR_FIELDS = {"cookie_domain", "htpasswd_path", "secret_path"}
+_STR_FIELDS = {"cookie_domain", "cookie_name", "htpasswd_path", "secret_path"}
 _PATH_FIELDS = {"check_path", "login_path", "logout_path", "health_path"}
 _ALIAS_FIELDS = {"login_aliases", "logout_aliases"}
 _NETWORK_FIELDS = {"trusted_proxies"}
@@ -102,7 +108,18 @@ class Config:
             "env": "FORMAUTH_COOKIE_DOMAIN",
             "doc": (
                 "Parent zone for the shared cookie. Empty means host-only, "
-                "so one login per hostname."
+                "so one login per hostname. Every host under it can read and "
+                "overwrite the cookie, so the zone is assumed trusted."
+            ),
+        },
+    )
+    cookie_name: str = field(
+        default="formauth",
+        metadata={
+            "env": "FORMAUTH_COOKIE_NAME",
+            "doc": (
+                "Name of the session cookie. Change it when another application "
+                "under the same parent domain already uses the same name."
             ),
         },
     )
@@ -131,19 +148,43 @@ class Config:
         default=5,
         metadata={
             "env": "FORMAUTH_MAX_FAILURES",
-            "doc": "Failed logins from one client inside the window before lockout.",
+            "doc": (
+                "Failed logins for one username inside the window before that "
+                "username is throttled. Other users on the same address are unaffected."
+            ),
+        },
+    )
+    user_lockout: int = field(
+        default=60,
+        metadata={
+            "env": "FORMAUTH_USER_LOCKOUT",
+            "doc": (
+                "Throttle duration for one username, in seconds. Kept short: a "
+                "long per-username lockout is a way to deny one account on purpose."
+            ),
+        },
+    )
+    max_ip_failures: int = field(
+        default=50,
+        metadata={
+            "env": "FORMAUTH_MAX_IP_FAILURES",
+            "doc": (
+                "Failed logins from one client address, across all usernames, "
+                "before that address is locked out. Higher than the per-username "
+                "threshold because a shared address is not an attacker."
+            ),
         },
     )
     failure_window: int = field(
         default=600,
         metadata={
             "env": "FORMAUTH_FAILURE_WINDOW",
-            "doc": "Counting window for failed logins, in seconds.",
+            "doc": "Counting window for failed logins, for both counters, in seconds.",
         },
     )
     lockout: int = field(
         default=900,
-        metadata={"env": "FORMAUTH_LOCKOUT", "doc": "Lockout duration, in seconds."},
+        metadata={"env": "FORMAUTH_LOCKOUT", "doc": "Lockout duration for an address, in seconds."},
     )
     trusted_proxies: tuple[_Network, ...] = field(
         default_factory=lambda: parse_networks(DEFAULT_TRUSTED_PROXIES),
@@ -230,18 +271,28 @@ class Config:
             ),
         },
     )
-    #: Not configurable: part of the wire contract.
-    cookie_name: str = "formauth"
     #: Not configurable: a login form is never bigger than this.
     max_body: int = 8192
 
     def __post_init__(self) -> None:
+        # Every path is stored in its canonical spelling so the route table and
+        # the request side compare the same string. Frozen, so this is the
+        # documented normalisation rather than a mutation.
+        for name in ("check_path", "login_path", "logout_path", "health_path"):
+            object.__setattr__(self, name, canonical_path(getattr(self, name)))
+        for name in ("login_aliases", "logout_aliases"):
+            object.__setattr__(self, name, tuple(canonical_path(a) for a in getattr(self, name)))
         _validate_paths(self)
         _validate_host("bind", self.bind, where="bind")
         domain = _normalise_cookie_domain(self.cookie_domain)
         if domain != self.cookie_domain:
             # Frozen, but normalising a leading dot is the documented behaviour.
             object.__setattr__(self, "cookie_domain", domain)
+        if not _COOKIE_TOKEN.match(self.cookie_name):
+            raise ConfigError(
+                f"cookie_name={self.cookie_name!r} is not a valid cookie name "
+                f"(letters, digits and !#$%&'*+-.^_`|~ only)"
+            )
 
     # -- derived views ----------------------------------------------------
     @property
@@ -460,6 +511,21 @@ def normalise_ip(value: str) -> _Address | None:
     if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
         return parsed.ipv4_mapped
     return parsed
+
+
+def canonical_path(value: str) -> str:
+    """The one spelling of a path used for route matching.
+
+    Duplicate slashes are collapsed and trailing slashes are dropped, so a
+    visitor who adds a slash to the form action still reaches the login route.
+    Case is deliberately *not* folded: the proxy's own route matching is
+    case-sensitive, and a gate that disagrees with it about what a path is would
+    be worse than a 404. ``/`` stays ``/``.
+    """
+    path = re.sub(r"/{2,}", "/", value.strip())
+    if len(path) > 1:
+        path = path.rstrip("/") or "/"
+    return path or "/"
 
 
 def _validate_path(name: str, value: str, *, where: str) -> str:

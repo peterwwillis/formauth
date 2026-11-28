@@ -173,10 +173,13 @@ def test_file_supplies_every_setting(tmp_path: Path) -> None:
         """
         port = 9001
         cookie_domain = "example.test"
+        cookie_name = "gate_sid"
         lifetime = 120
         htpasswd_path = "/creds/htpasswd"
         secret_path = "/creds/secret"
         max_failures = 2
+        user_lockout = 15
+        max_ip_failures = 40
         failure_window = 30
         lockout = 60
         trusted_proxies = ["loopback", "private"]
@@ -193,10 +196,13 @@ def test_file_supplies_every_setting(tmp_path: Path) -> None:
     config = Config.load(env={}, config_path=str(path))
     assert config.port == 9001
     assert config.cookie_domain == "example.test"
+    assert config.cookie_name == "gate_sid"
     assert config.lifetime == 120
     assert config.htpasswd_path == "/creds/htpasswd"
     assert config.secret_path == "/creds/secret"
     assert config.max_failures == 2
+    assert config.user_lockout == 15
+    assert config.max_ip_failures == 40
     assert config.failure_window == 30
     assert config.lockout == 60
     assert config.is_trusted_proxy("10.0.0.1")
@@ -256,6 +262,28 @@ def test_file_values_are_type_checked(tmp_path: Path, body: str, message: str) -
 
 
 # -- path validation -------------------------------------------------------
+@pytest.mark.parametrize("raw", ["/_auth/login/", "/_auth//login", "/_auth/login///"])
+def test_paths_are_stored_in_one_canonical_spelling(raw: str) -> None:
+    config = Config(login_path=raw)
+    assert config.login_path == "/_auth/login"
+    assert config.login_paths == ("/_auth/login", "/login")
+
+
+def test_the_root_path_stays_the_root_path() -> None:
+    assert Config(health_path="/").health_path == "/"
+
+
+def test_aliases_are_canonicalised_too() -> None:
+    assert Config(login_aliases=("/login/",)).login_aliases == ("/login",)
+
+
+def test_paths_that_canonicalise_to_the_same_value_are_refused() -> None:
+    # Checked after normalisation, so a trailing slash cannot smuggle in a
+    # duplicate route that the proxy would resolve to the same handler.
+    with pytest.raises(ConfigError, match="collides with a primary path"):
+        Config(login_path="/_auth/login/", login_aliases=("/_auth/login",))
+
+
 def test_paths_must_be_distinct() -> None:
     with pytest.raises(ConfigError, match="must be distinct"):
         Config(check_path="/same", login_path="/same")
@@ -277,6 +305,22 @@ def test_alias_environment_variable_accepts_a_comma_list() -> None:
     assert config.login_paths == ("/_auth/login", "/one", "/two")
 
 
+@pytest.mark.parametrize("value", ["formauth", "gate_sid", "a.b-c", "x"])
+def test_cookie_name_accepts_cookie_tokens(value: str) -> None:
+    assert Config(cookie_name=value).cookie_name == value
+
+
+@pytest.mark.parametrize("value", ["", "form auth", "a;b", "a,b", "caf\u00e9", "a=b"])
+def test_cookie_name_rejects_what_a_browser_would_drop(value: str) -> None:
+    with pytest.raises(ConfigError, match="not a valid cookie name"):
+        Config(cookie_name=value)
+
+
+def test_cookie_name_comes_from_the_environment() -> None:
+    config = Config.load({"FORMAUTH_COOKIE_NAME": "gate_sid"})
+    assert config.cookie_name == "gate_sid"
+
+
 def test_config_reexport_is_importable_from_the_package() -> None:
     import formauth
 
@@ -290,7 +334,7 @@ def test_no_documented_setting_is_missing_from_the_generator() -> None:
     from dataclasses import fields
 
     for spec in fields(Config):
-        if spec.name in {"cookie_name", "max_body"}:
+        if spec.name == "max_body":
             continue
         assert spec.metadata.get("env"), spec.name
         assert spec.metadata.get("doc"), spec.name

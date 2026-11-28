@@ -15,8 +15,8 @@ layer, never a replacement.
 
 - stdlib Python plus `bcrypt`; no database, no session store, no network egress
 - one static container, ~12 MiB resident, listens on a single loopback port
-- per-client failed-login lockout; credentials reload from the htpasswd file
-  without a restart
+- per-username throttle plus per-address lockout; credentials reload from the
+  htpasswd file without a restart
 - no JavaScript on the login page
 
 
@@ -154,10 +154,15 @@ Formauth environment variables:
 |---|---|---|---|
 | `FORMAUTH_BIND` | `bind` | `127.0.0.1` | listen address; the image sets `0.0.0.0` explicitly |
 | `FORMAUTH_COOKIE_DOMAIN` | `cookie_domain` | *(empty)* | parent zone for the shared cookie; empty = host-only |
+| `FORMAUTH_COOKIE_NAME` | `cookie_name` | `formauth` | session cookie name; rename it if that name is taken in the zone |
 | `FORMAUTH_LIFETIME` | `lifetime` | `604800` | cookie lifetime, seconds |
 | `FORMAUTH_HTPASSWD` | `htpasswd_path` | `/run/formauth/htpasswd` | bcrypt htpasswd file, mount it read-only |
 | `FORMAUTH_SECRET` | `secret_path` | `/run/formauth/secret` | HMAC key file, at least 32 bytes |
 | `FORMAUTH_TRUSTED_PROXIES` | `trusted_proxies` | `loopback` | peers whose `X-Forwarded-*` headers are believed |
+| `FORMAUTH_MAX_FAILURES` | `max_failures` | `5` | failures for one username before that username is throttled |
+| `FORMAUTH_USER_LOCKOUT` | `user_lockout` | `60` | per-username throttle, seconds |
+| `FORMAUTH_MAX_IP_FAILURES` | `max_ip_failures` | `50` | failures from one address, all usernames, before it is locked out |
+| `FORMAUTH_LOCKOUT` | `lockout` | `900` | per-address lockout, seconds |
 | `FORMAUTH_MAX_CONNECTIONS` | `max_connections` | `1024` | in-flight requests before the gate answers `503` |
 | `FORMAUTH_CHECK_PATH` | `check_path` | `/check` | path the proxy clones requests to |
 | `FORMAUTH_LOGIN_PATH` | `login_path` | `/_auth/login` | path the form posts to |
@@ -191,8 +196,17 @@ There are three things to make sure of:
 - **Session:** `user.expiry.HMAC-SHA256` under a key from a file, so a stolen
   container filesystem without the key is not a stolen session. Removing a user
   from the htpasswd file revokes their cookie immediately.
-- **Brute force:** per-client failure counting with a bounded in-memory table;
-  lockout answers `429` with `Retry-After`.
+- **Brute force:** two bounded counters — per username (short throttle, so one
+  colleague behind a shared NAT cannot lock out the household) and per client
+  address across all usernames (the long lockout a spray earns). Both answer
+  `429` with `Retry-After`; a success clears both. In-process only, so a
+  restart clears lockouts and replicas do not share state — see
+  [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md#one-process-one-node).
+- **Cookie scope:** with `cookie_domain` set, every host in the zone can read
+  and overwrite the session cookie. Rename it with `cookie_name` to avoid
+  collisions, and treat the whole parent domain as trusted tenants: another
+  application there can force a re-login (denial of service), but cannot forge
+  a session, because the HMAC still has to verify.
 - **Timing:** an unknown username costs the same bcrypt work as a wrong
   password, at the cost factor the file itself uses.
 - **Header trust:** `X-Forwarded-For` is only believed from a trusted proxy
@@ -221,7 +235,7 @@ make health                  # runs the image's own health check
 make stop
 ```
 
-`make build` tags the image with the version from `pyproject.toml` (`formauth:0.1.0`)
+`make build` tags the image with the version from `pyproject.toml` (`formauth:0.2.0`)
 
 `make version` cross-checks that `pyproject.toml`, `formauth.__version__` and the Makefile agree before you tag anything.
 

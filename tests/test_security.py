@@ -8,10 +8,12 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+import bcrypt
 import pytest
 
 from conftest import Client, make_htpasswd, start, stop
 from formauth.config import Config
+from formauth.credentials import MAX_BCRYPT_COST, CredentialStore, bcrypt_cost
 from formauth.http import FormAuthServer
 from formauth.rate_limit import RateLimiter
 
@@ -20,7 +22,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # -- trusted proxies -------------------------------------------------------
 def test_forwarded_for_is_ignored_from_an_untrusted_peer(cfg: Config) -> None:
-    server = start(replace(cfg, port=0, trusted_proxies=()))
+    # Only the address bucket is under test; the per-username counter is quiet.
+    server = start(replace(cfg, port=0, trusted_proxies=(), max_ip_failures=3, max_failures=1000))
     try:
         client = Client(server)
         statuses = [
@@ -35,7 +38,7 @@ def test_forwarded_for_is_ignored_from_an_untrusted_peer(cfg: Config) -> None:
 
 
 def test_forwarded_for_is_used_from_a_trusted_peer(cfg: Config) -> None:
-    server = start(replace(cfg, port=0))
+    server = start(replace(cfg, port=0, max_ip_failures=3, max_failures=1000))
     try:
         client = Client(server)
         statuses = [
@@ -57,7 +60,7 @@ def test_forged_prefix_cannot_choose_its_own_bucket(cfg: Config) -> None:
     The left-most element is whatever the client sent, so keying on it would let
     an attacker pick a fresh rate-limit bucket for every attempt.
     """
-    server = start(replace(cfg, port=0))
+    server = start(replace(cfg, port=0, max_ip_failures=3, max_failures=1000))
     try:
         client = Client(server)
         statuses = [
@@ -116,6 +119,28 @@ def test_limiter_memory_is_bounded() -> None:
     for index in range(2000):
         limiter.record_failure(f"10.0.{index // 256}.{index % 256}")
     assert limiter.size() <= 64
+
+
+def test_limiter_bounds_usernames_too() -> None:
+    """Usernames are request-controlled: a spray of distinct names must not grow it."""
+    limiter = RateLimiter(50, 600, 900, max_tracked=64)
+    for index in range(2000):
+        limiter.record_failure("192.0.2.1", f"user{index}")
+    assert limiter.size() <= 64
+
+
+def test_username_and_address_counters_are_independent() -> None:
+    limiter = RateLimiter(50, 600, 900, max_failures=2, user_lockout=30)
+    assert limiter.record_failure("192.0.2.1", "alice") == 0
+    assert limiter.record_failure("192.0.2.1", "alice") == 30
+    # The address itself is nowhere near its own, much higher, threshold.
+    assert limiter.locked_for("192.0.2.1") == 0
+    remaining = limiter.locked_for("192.0.2.1", "alice")
+    assert 0 < remaining <= 31
+    # ... and a different username on the same address is still free to try.
+    assert limiter.locked_for("192.0.2.1", "bob") == 0
+    limiter.record_success("192.0.2.1", "alice")
+    assert limiter.locked_for("192.0.2.1", "alice") == 0
 
 
 def test_limiter_sweeps_expired_entries(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -222,7 +247,7 @@ def test_non_utf8_body_is_rejected(client: Client) -> None:
     assert reply.status == 401
 
 
-def test_concurrent_failures_share_one_bucket(client: Client, server: FormAuthServer) -> None:
+def test_concurrent_failures_share_the_same_buckets(client: Client, server: FormAuthServer) -> None:
     statuses: list[int] = []
     lock = threading.Lock()
 
@@ -239,7 +264,8 @@ def test_concurrent_failures_share_one_bucket(client: Client, server: FormAuthSe
 
     assert set(statuses) <= {401, 429}
     assert 429 in statuses
-    assert server.app.limiter.size() == 1
+    # One address bucket and one username bucket, not one per thread.
+    assert server.app.limiter.size() == 2
 
 
 # -- credential store ------------------------------------------------------
@@ -265,6 +291,56 @@ def test_reload_ignores_comments_and_blank_lines(client: Client, htpasswd: Path)
     original = htpasswd.read_text(encoding="utf-8")
     htpasswd.write_text("# managed by hand\n\n" + original, encoding="utf-8")
     assert client.login("admin", "correct-horse").status == 302
+
+
+def test_bcrypt_cost_accepts_a_real_digest() -> None:
+    digest = bcrypt.hashpw(b"x", bcrypt.gensalt(rounds=4))
+    assert bcrypt_cost(digest) == 4
+
+
+@pytest.mark.parametrize(
+    "digest",
+    [
+        b"$apr1$abcdefgh$0123456789012345678901",
+        b"{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=",
+        b"plaintext",
+        b"$2b$99$" + b"a" * 53,
+        b"$2b$03$" + b"a" * 53,
+    ],
+)
+def test_bcrypt_cost_rejects_what_bcrypt_cannot_check(digest: bytes) -> None:
+    assert bcrypt_cost(digest) is None
+
+
+def test_a_non_bcrypt_line_is_named_once_and_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    good = bcrypt.hashpw(b"battery-staple", bcrypt.gensalt(rounds=4)).decode()
+    path = tmp_path / "htpasswd"
+    path.write_text(f"alice:$apr1$abcdefgh$0123456789012345678901\nbob:{good}\n", encoding="utf-8")
+
+    store = CredentialStore(str(path))
+    assert set(store.users()) == {"bob"}
+    assert store.verify("alice", "anything") is False
+
+    out = capsys.readouterr().out
+    assert "line 1" in out
+    assert "'alice'" in out
+    assert "$apr1$" not in out  # the hash itself is never logged
+
+
+def test_a_pathological_cost_factor_is_refused_at_load(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A mistyped cost must not become minutes of blocked request threads."""
+    good = bcrypt.hashpw(b"x", bcrypt.gensalt(rounds=4)).decode()
+    expensive = f"$2b${MAX_BCRYPT_COST + 1:02d}$" + good.split("$", 3)[3]
+    path = tmp_path / "htpasswd"
+    path.write_text(f"alice:{expensive}\n", encoding="utf-8")
+
+    store = CredentialStore(str(path))
+    assert store.users() == {}
+    assert "'alice'" in capsys.readouterr().out
 
 
 def test_unknown_user_costs_about_the_same_as_a_wrong_password(client: Client) -> None:
@@ -307,7 +383,15 @@ PRIVATE_MARKERS = (
     "tinyauth",
     "the owner",
 )
-SKIP_DIRS = {".git", ".pytest_cache", ".ruff_cache", ".mypy_cache", "__pycache__", "fixtures"}
+SKIP_DIRS = {
+    ".git",
+    ".venv",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
+    "__pycache__",
+    "fixtures",
+}
 TEXT_SUFFIXES = {".py", ".md", ".toml", ".yml", ".yaml", ".html", ".sh", ".j2", ".txt"}
 
 

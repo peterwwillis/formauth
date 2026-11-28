@@ -108,6 +108,12 @@ def _install_signal_handlers(server: FormAuthServer) -> None:
     ``shutdown()`` blocks until ``serve_forever()`` returns, so it has to run on
     its own thread — calling it from the signal handler would deadlock.
     """
+    if threading.current_thread() is not threading.main_thread():
+        # signal.signal() raises ValueError off the main thread. Embedding (a
+        # test, an in-process supervisor) has no signals to install; say so
+        # once and serve.
+        log("not the main thread: signal handlers not installed")
+        return
 
     def stop(_signum: int, _frame: object) -> None:
         log("shutting down")

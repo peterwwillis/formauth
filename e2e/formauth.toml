@@ -12,6 +12,7 @@ htpasswd_path = "/run/formauth/htpasswd"
 secret_path = "/run/formauth/secret"
 
 max_failures = 3
+user_lockout = 60
 failure_window = 600
 lockout = 900
 
@@ -19,5 +20,5 @@ lockout = 900
 # bridge gateway, not from loopback. With the loopback-only default the
 # forwarded headers would be ignored: every visitor would share one rate-limit
 # bucket. This is the documented opt-in, and the harness asserts that it works
-# (per-client lockout in step 6).
+# (per-username throttle in step 6).
 trusted_proxies = ["loopback", "private"]

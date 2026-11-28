@@ -39,6 +39,7 @@ A TOML file uses the field names in the table below as keys:
 ```toml
 port = 8080
 cookie_domain = "example.com"
+cookie_name = "formauth"
 trusted_proxies = ["loopback", "private"]
 check_path = "/check"
 login_path = "/_auth/login"
@@ -126,7 +127,38 @@ entry would let a client pick its own rate-limit bucket and forge the address in
 the log on those proxies; the right-most untrusted entry cannot be chosen by the
 client.
 
+## Rate limiting
+
+Two counters share `failure_window`, because one address is not one person:
+
+| Counter | Setting | Default | Effect |
+|---|---|---|---|
+| Per username | `max_failures` | `5` | that username is throttled for `user_lockout` (`60`s), from **any** address |
+| Per client address, all usernames | `max_ip_failures` | `50` | that address is locked out for `lockout` (`900`s) |
+
+An office or ISP NAT is one address shared by many people: with a single
+per-address counter of five, one colleague mistyping a password locks the whole
+household out. The per-username throttle is what a person hits; the much higher
+per-address counter is only reached by a spray across many usernames, and it is
+what an attacker rotating through an IPv6 `/64` still pays per address. Both
+answer `429` with `Retry-After`.
+
+A successful login clears both counters for that address/username pair. The
+tables are in-process and bounded by `max_tracked_ips`; entries expire
+`failure_window` plus their lockout after last use. Everything is per process —
+see the single-node note in [`DEPLOYMENT.md`](DEPLOYMENT.md#one-process-one-node).
+
 ## Bodies and connections
+
+The gate speaks **HTTP/1.1**, so the proxy can keep a connection open between
+gated requests instead of paying for a new TCP connection per request. Every
+response is framed with a `Content-Length`.
+
+A request body the gate did not read — a `404`, an oversized body refused
+unread, a login answered from a lockout before the body is read, or a `GET`
+with a body — is answered with `Connection: close`, because anything left in
+the socket would be parsed as the next request. Keep-alive only applies to a
+request whose body was consumed.
 
 Login bodies are framed by `Content-Length` **or** by `Transfer-Encoding:
 chunked`; either way they are bounded by the 8192-byte limit, and an oversized or
@@ -190,10 +222,35 @@ Change both sides in one commit. The end-to-end harness runs the whole suite
 twice for exactly this reason: once with the defaults, once with the `/gate`
 pairing — if the two sides disagree, the form posts to a path nobody routes.
 
+### How a request path is matched
+
+Matching is **case-sensitive** and **canonical**: duplicate slashes are
+collapsed and a trailing slash is dropped before the comparison. So
+`/_auth/login`, `/_auth/login/` and `/_auth//login` are one route — a visitor
+who types a trailing slash onto the form action still logs in — while
+`/_AUTH/Login` is not, because the proxy's own route matching is case-sensitive
+too and a gate that disagrees with it about what a path is would be worse than
+a `404`.
+
+Configured paths are stored in the same canonical spelling, so
+`login_path = "/_auth/login/"` is the same setting as `/_auth/login`, and two
+paths that canonicalise to the same value are refused at startup rather than
+silently shadowing each other.
+
 `login_aliases` / `logout_aliases` keep the historical unprefixed paths
 (`/login`, `/logout`) working. Set them to `[]` when you do not want them: the
 aliases are accepted wherever the service is reachable, not only through the
 proxy.
+
+## Cookie name and the parent zone
+
+`cookie_name` (default `formauth`) is the name of the session cookie. When
+`cookie_domain` is set, every hostname under that parent domain can read **and
+overwrite** the cookie. A second application there that reuses the same name can
+force every visitor to log in again — a denial of service, not a forgery: the
+HMAC still holds, and a forged value is rejected. Rename the cookie to avoid the
+collision, and treat the whole zone as one trust boundary: everything under
+`cookie_domain` is assumed to be run by you.
 
 ## Fixed by the wire contract
 
@@ -201,7 +258,6 @@ These are deliberately not configurable, because a deployment depends on them:
 
 | Item | Value |
 |---|---|
-| Cookie name | `formauth` |
 | Cookie payload | `<user>.<unix-expiry>.<hmac-sha256-hex>` |
 | Cookie attributes | `Path=/; Domain=<cookie_domain>; Max-Age=<lifetime>; Secure; HttpOnly; SameSite=Lax` |
 | Gate response | `200` with `Content-Length: 0` when valid, `401` with the login form otherwise |
@@ -209,6 +265,7 @@ These are deliberately not configurable, because a deployment depends on them:
 | Login failure | `401` + the form, no `Set-Cookie` |
 | Lockout | `429` + `Retry-After` |
 | Logout | `303` + `Set-Cookie` with `Max-Age=0` |
+| HTTP protocol | `HTTP/1.1`, `Content-Length` on every response |
 | Maximum request body | `8192` bytes; anything larger is refused without being read |
 
 ## Health checks

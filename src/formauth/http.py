@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
-from .config import Config, normalise_ip, read_secret
+from .config import Config, canonical_path, normalise_ip, read_secret
 from .credentials import CredentialStore
 from .log import log
 from .rate_limit import RateLimiter
@@ -84,7 +84,7 @@ class FormAuthServer(ThreadingHTTPServer):
         """Answer 503 immediately rather than queueing another thread."""
         body = b"busy\n"
         response = (
-            b"HTTP/1.0 503 Service Unavailable\r\n"
+            b"HTTP/1.1 503 Service Unavailable\r\n"
             b"Retry-After: 1\r\n"
             b"Content-Type: text/plain; charset=utf-8\r\n"
             b"Content-Length: " + str(len(body)).encode() + b"\r\n"
@@ -106,6 +106,13 @@ class FormAuthServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     """The request handler. All state lives on ``self.server.app``."""
+
+    #: HTTP/1.1 keeps the proxy's connection open between gated requests instead
+    #: of a new TCP connection per request. Every response is framed with a
+    #: ``Content-Length``, and a request body this handler does not read forces
+    #: its connection closed (``_drop_request_body``), or the next pipelined
+    #: request on it would be parsed out of the leftover bytes.
+    protocol_version = "HTTP/1.1"
 
     server_version = "formauth/1.0"
 
@@ -159,8 +166,26 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         for key, value in (headers or {}).items():
             self.send_header(key, value)
+        if self.close_connection:
+            # Say it instead of just hanging up: HTTP/1.1 implies keep-alive.
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
+
+    def _route_path(self) -> str:
+        """The request path in the spelling the route table stores."""
+        return canonical_path(urlparse(self.path).path)
+
+    def _drop_request_body(self) -> None:
+        """Refuse to reuse a connection whose request body was not consumed."""
+        self.close_connection = True
+
+    def _body_is_pending(self) -> bool:
+        """True when this request frames a body that we are not going to read."""
+        if self.headers.get("Transfer-Encoding"):
+            return True
+        length = (self.headers.get("Content-Length") or "").strip()
+        return bool(length) and length != "0"
 
     def _form(self, status: int, error: str = "", headers: dict[str, str] | None = None) -> None:
         next_uri = safe_next(self.headers.get("X-Forwarded-Uri", "/"))
@@ -174,11 +199,15 @@ class Handler(BaseHTTPRequestHandler):
     # -- GET / HEAD -------------------------------------------------------
     def do_GET(self) -> None:
         config = self.app.config
-        path = urlparse(self.path).path
+        if self._body_is_pending():
+            self._drop_request_body()
+        path = self._route_path()
         if path == config.check_path:
             if self._cookie_user():
                 self.send_response(200)
                 self.send_header("Content-Length", "0")
+                if self.close_connection:
+                    self.send_header("Connection", "close")
                 self.end_headers()
             else:
                 self._form(401)
@@ -193,7 +222,9 @@ class Handler(BaseHTTPRequestHandler):
         # forward_auth only sends GET, but browsers and health checkers use
         # HEAD; answer it without a body instead of returning 501.
         config = self.app.config
-        path = urlparse(self.path).path
+        if self._body_is_pending():
+            self._drop_request_body()
+        path = self._route_path()
         if path == config.check_path:
             status = 200 if self._cookie_user() else 401
         elif path == config.health_path:
@@ -202,6 +233,8 @@ class Handler(BaseHTTPRequestHandler):
             status = 404
         self.send_response(status)
         self.send_header("Content-Length", "0")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
 
     def _cookie_user(self) -> str:
@@ -212,18 +245,24 @@ class Handler(BaseHTTPRequestHandler):
     # -- POST -------------------------------------------------------------
     def do_POST(self) -> None:
         config = self.app.config
-        path = urlparse(self.path).path
+        path = self._route_path()
         if path in config.logout_paths:
+            if self._body_is_pending():
+                self._drop_request_body()
             self._logout("/")
             return
         if path not in config.login_paths:
+            if self._body_is_pending():
+                self._drop_request_body()
             self.send_error(404)
             return
 
         ip = self._client_ip()
         remaining = self.app.limiter.locked_for(ip)
         if remaining:
-            log(f"login blocked (rate limit) ip={ip} retry_after={remaining}s")
+            # The body is not read, so this connection cannot be reused.
+            self._drop_request_body()
+            log(f"login blocked (rate limit) ip={ip} bucket=address retry_after={remaining}s")
             self._form(429, ERROR_LOCKED_OUT, {"Retry-After": str(remaining)})
             return
 
@@ -231,6 +270,7 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             # Oversized, truncated, or framed in a way we do not parse: refuse
             # without reading any further and without counting a failure.
+            self._drop_request_body()
             self._form(401, ERROR_BAD_CREDENTIALS)
             return
 
@@ -241,11 +281,21 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         user = form.get("user", [""])[0]
-        password = form.get("password", [""])[0]
+        submitted = form.get("password", [""])[0]
         next_uri = safe_next(form.get("next", [""])[0])
 
-        if self.app.credentials.verify(user, password):
-            self.app.limiter.record_success(ip)
+        if user:
+            remaining = self.app.limiter.locked_for(ip, user)
+            if remaining:
+                log(
+                    f"login blocked (rate limit) ip={ip} user={user} "
+                    f"bucket=username retry_after={remaining}s"
+                )
+                self._form(429, ERROR_LOCKED_OUT, {"Retry-After": str(remaining)})
+                return
+
+        if self.app.credentials.verify(user, submitted):
+            self.app.limiter.record_success(ip, user)
             cookie = self.app.sessions.login_cookie(
                 self.app.sessions.issue(user), self.app.config.cookie_domain
             )
@@ -258,10 +308,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
-        locked = self.app.limiter.record_failure(ip)
+        locked = self.app.limiter.record_failure(ip, user)
         log(f"login failed user={user or '-'} ip={ip}")
         if locked:
-            log(f"rate limit tripped ip={ip} lockout={locked}s")
+            log(f"rate limit tripped ip={ip} user={user or '-'} lockout={locked}s")
             self._form(429, ERROR_LOCKED_OUT, {"Retry-After": str(locked)})
         else:
             self._form(401, ERROR_BAD_CREDENTIALS)
@@ -343,9 +393,11 @@ def build_server(
         credentials=credentials or CredentialStore(config.htpasswd_path),
         limiter=limiter
         or RateLimiter(
-            config.max_failures,
+            config.max_ip_failures,
             config.failure_window,
             config.lockout,
+            max_failures=config.max_failures,
+            user_lockout=config.user_lockout,
             max_tracked=config.max_tracked_ips,
         ),
         sessions=SessionCodec(

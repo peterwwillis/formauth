@@ -110,23 +110,41 @@ def test_unknown_user_is_401_without_cookie(client: Client) -> None:
     assert reply.header("Set-Cookie") is None
 
 
-def test_threshold_failures_lock_the_client_out(client: Client) -> None:
+def test_threshold_failures_throttle_the_username(client: Client) -> None:
     for _ in range(2):
         assert client.login("admin", "wrong").status == 401
-    locked = client.login("admin", "wrong")
-    assert locked.status == 429
-    assert "Too many failed attempts" in locked.body
-    assert int(locked.header("Retry-After") or 0) > 800
+    throttled = client.login("admin", "wrong")
+    assert throttled.status == 429
+    assert "Too many failed attempts" in throttled.body
+    # The per-username throttle is short on purpose; the address lockout is long.
+    assert 0 < int(throttled.header("Retry-After") or 0) <= 61
 
-    # A locked client is refused even with the right password.
-    assert client.login("admin", "correct-horse").status == 429
+    # Throttled even with the right password, and from any address: the counter
+    # follows the username, not the connection.
+    assert client.login("admin", "correct-horse", ip="198.51.100.9").status == 429
 
 
-def test_lockout_is_per_client(client: Client) -> None:
+def test_username_throttle_leaves_the_rest_of_the_address_alone(client: Client) -> None:
+    """One person failing logins behind an office NAT must not lock the office."""
     for _ in range(3):
         client.login("admin", "wrong", ip="203.0.113.7")
     assert client.login("admin", "wrong", ip="203.0.113.7").status == 429
-    assert client.login("admin", "correct-horse", ip="198.51.100.9").status == 302
+    assert client.login("second", "battery-staple", ip="203.0.113.7").status == 302
+
+
+def test_address_lockout_after_a_spray_across_usernames(cfg: Config) -> None:
+    server = start(replace(cfg, port=0, max_ip_failures=5, max_failures=1000))
+    try:
+        client = Client(server)
+        for index in range(4):
+            assert client.login(f"user{index}", "wrong", ip="203.0.113.7").status == 401
+        locked = client.login("user99", "wrong", ip="203.0.113.7")
+        assert locked.status == 429
+        assert int(locked.header("Retry-After") or 0) > 800
+        # A different address is unaffected by the spray.
+        assert client.login("admin", "correct-horse", ip="198.51.100.9").status == 302
+    finally:
+        stop(server)
 
 
 def test_success_resets_the_failure_counter(client: Client) -> None:
@@ -194,9 +212,27 @@ def test_head_healthz_and_unknown(client: Client) -> None:
 
 
 # -- 404 -------------------------------------------------------------------
-@pytest.mark.parametrize("path", ["/", "/some/page", "/_auth/other", "/check/"])
+@pytest.mark.parametrize("path", ["/", "/some/page", "/_auth/other", "/check/extra"])
 def test_unknown_paths_are_404(client: Client, path: str) -> None:
     assert client.request("GET", path).status == 404
+
+
+def test_path_matching_is_case_sensitive(client: Client) -> None:
+    """The proxy matches routes case-sensitively; so does the gate."""
+    assert client.request("GET", "/CHECK").status == 404
+    assert client.request("GET", "/Check").status == 404
+
+
+@pytest.mark.parametrize("path", ["/check/", "/check//", "//check", "///check//"])
+def test_canonical_paths_still_reach_the_check_route(client: Client, path: str) -> None:
+    """A trailing or doubled slash is the same route, not a 404."""
+    assert client.request("GET", path).status == 401
+
+
+def test_login_accepts_a_trailing_slash(client: Client) -> None:
+    """A form action typed with a trailing slash must still log in."""
+    assert client.login("admin", "correct-horse", path="/_auth/login/").status == 302
+    assert client.login("admin", "correct-horse", path="/_auth//login").status == 302
 
 
 # -- request body limits ---------------------------------------------------
@@ -234,7 +270,12 @@ def test_missing_or_garbage_length_is_401(client: Client, length: str) -> None:
 
 # -- request framing -------------------------------------------------------
 def _raw(port: int, payload: bytes, *, shutdown_write: bool = False) -> str:
-    """Send bytes and read until the server closes (it speaks HTTP/1.0)."""
+    """Send bytes and read until the server closes the connection.
+
+    Every raw payload asks for ``Connection: close``: the gate speaks HTTP/1.1,
+    so a request that does not ask would keep the connection open and this
+    helper would wait for the socket timeout.
+    """
     with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
         sock.sendall(payload)
         if shutdown_write:
@@ -253,6 +294,7 @@ def _chunked_request(body: bytes, path: str = "/_auth/login") -> bytes:
         f"POST {path} HTTP/1.1\r\n"
         "Host: gate.invalid\r\n"
         "Content-Type: application/x-www-form-urlencoded\r\n"
+        "Connection: close\r\n"
         "Transfer-Encoding: chunked\r\n\r\n"
     ).encode()
     framed = b""
@@ -286,14 +328,48 @@ def test_chunked_body_over_the_limit_is_refused(
 
 
 def test_transfer_encoding_we_cannot_frame_is_refused(server: FormAuthServer) -> None:
-    payload = b"POST /_auth/login HTTP/1.1\r\nHost: gate.invalid\r\nTransfer-Encoding: gzip\r\n\r\n"
+    payload = (
+        b"POST /_auth/login HTTP/1.1\r\n"
+        b"Host: gate.invalid\r\n"
+        b"Connection: close\r\n"
+        b"Transfer-Encoding: gzip\r\n\r\n"
+    )
     reply = _raw(server.server_address[1], payload)
     assert " 401 " in reply.splitlines()[0]
 
 
+# -- HTTP/1.1 --------------------------------------------------------------
+def test_responses_speak_http_1_1_and_reuse_the_connection(server: FormAuthServer) -> None:
+    """One connection, two gated requests: the proxy stops paying for a TCP handshake."""
+    with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=5) as sock:
+        sock.sendall(
+            b"GET /healthz HTTP/1.1\r\nHost: gate.invalid\r\n\r\n"
+            b"GET /healthz HTTP/1.1\r\nHost: gate.invalid\r\nConnection: close\r\n\r\n"
+        )
+        reply = b""
+        while True:
+            block = sock.recv(4096)
+            if not block:
+                break
+            reply += block
+    assert reply.startswith(b"HTTP/1.1 200 ")
+    assert reply.count(b"HTTP/1.1 200 ") == 2
+
+
+def test_an_unread_request_body_announces_the_close(server: FormAuthServer) -> None:
+    """Keep-alive is only safe when the request body was consumed."""
+    payload = b"POST /nope HTTP/1.1\r\nHost: gate.invalid\r\nContent-Length: 8\r\n\r\nuser=abc"
+    reply = _raw(server.server_address[1], payload, shutdown_write=True)
+    assert " 404 " in reply.splitlines()[0]
+    assert "Connection: close" in reply
+
+
 def test_truncated_body_is_refused(server: FormAuthServer) -> None:
     payload = (
-        b"POST /_auth/login HTTP/1.1\r\nHost: gate.invalid\r\nContent-Length: 100\r\n\r\nuser=admin"
+        b"POST /_auth/login HTTP/1.1\r\n"
+        b"Host: gate.invalid\r\n"
+        b"Connection: close\r\n"
+        b"Content-Length: 100\r\n\r\nuser=admin"
     )
     reply = _raw(server.server_address[1], payload, shutdown_write=True)
     assert " 401 " in reply.splitlines()[0]
@@ -314,6 +390,19 @@ def test_tampered_cookie_is_rejected(client: Client) -> None:
     reply = client.request("GET", "/check", headers={"Cookie": token[:-4] + "aaaa"})
     assert reply.status == 401
     assert "Sign in" in reply.body
+
+
+def test_the_cookie_name_is_configurable(cfg: Config) -> None:
+    """A deployment sharing a parent domain can avoid a name collision."""
+    server = start(replace(cfg, port=0, cookie_name="gate_sid"))
+    try:
+        client = Client(server)
+        login = client.login("admin", "correct-horse")
+        assert client.cookies(login).startswith("gate_sid=")
+        check = client.request("GET", "/check", headers={"Cookie": client.cookies(login)})
+        assert check.status == 200
+    finally:
+        stop(server)
 
 
 def test_unknown_user_cookie_is_rejected_until_the_user_exists(

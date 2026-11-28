@@ -16,7 +16,7 @@
 #   3. login -> 302 + parent-domain cookie
 #   4. that cookie passes the gate on TWO different hostnames
 #   5. logout clears it, and the gate answers the form again
-#   6. the per-client failure limit answers 429 with Retry-After
+#   6. the per-username failure limit answers 429 with Retry-After
 #   7. the health path never leaks the application's page
 #
 # Everything happens on 127.0.0.1 with --resolve, so no DNS and no public
@@ -151,7 +151,7 @@ run_suite() {
 	[[ "$code" == "401" ]] || fail "after logout -> $code, want 401"
 	pass "logout clears the cookie"
 
-	# -- 6. per-client failure limit --------------------------------------
+	# -- 6. per-username failure limit -------------------------------------
 	local attempt
 	for attempt in $(seq 1 $((MAX_FAILURES - 1))); do
 		code=$(status "https://a.example.test:8443${login}" \
@@ -163,7 +163,7 @@ run_suite() {
 		"https://a.example.test:8443${login}")
 	[[ "$code" == "429" ]] || fail "failure ${MAX_FAILURES} -> $code, want 429"
 	grep -qi '^retry-after: [0-9]' "$HEADERS" || fail "429 carries no Retry-After"
-	pass "per-client failure limit answers 429 with Retry-After"
+	pass "per-username failure limit answers 429 with Retry-After"
 
 	# -- 7. the health path never leaks the application page -------------
 	code=$("${CURL[@]}" -o "$BODY" -w '%{http_code}' "https://a.example.test:8443${health}")

@@ -7,12 +7,36 @@ health probe lives in test_health.py.
 
 from __future__ import annotations
 
+import signal
+import threading
 from pathlib import Path
 
 import pytest
 
 from formauth import __version__
-from formauth.__main__ import main
+from formauth.__main__ import _install_signal_handlers, main
+
+
+def test_signal_handlers_are_skipped_off_the_main_thread(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """signal.signal() raises ValueError off the main thread; embedding must work."""
+    before = signal.getsignal(signal.SIGTERM)
+    failures: list[BaseException] = []
+
+    def embed() -> None:
+        try:
+            _install_signal_handlers(None)  # type: ignore[arg-type]
+        except BaseException as exc:  # pragma: no cover - the bug this guards
+            failures.append(exc)
+
+    thread = threading.Thread(target=embed)
+    thread.start()
+    thread.join(timeout=5)
+
+    assert failures == []
+    assert signal.getsignal(signal.SIGTERM) is before
+    assert "signal handlers not installed" in capsys.readouterr().out
 
 
 def test_version_flag() -> None:
@@ -76,4 +100,4 @@ def test_unreadable_secret_exits_with_one_line(
 
 def test_version_is_reported() -> None:
     # Guards against the entry point and the package disagreeing.
-    assert __version__ == "0.1.0"
+    assert __version__ == "0.2.0"

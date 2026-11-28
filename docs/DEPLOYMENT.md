@@ -12,6 +12,24 @@ One container. No network egress, no persistence, no state beyond the in-memory
 rate-limiter table. The credential file and the signing key are mounted
 read-only.
 
+### One process, one node
+
+The rate limiter and its lockouts live **in process memory**. That is a
+deliberate fit for a single-node deployment, and it has consequences you have to
+accept if you run more than one container:
+
+- **N replicas allow N times the attempts.** Each replica counts independently,
+  so a load balancer multiplies the effective per-address and per-username
+  thresholds.
+- **A restart clears every lockout.** Lockouts are not persisted anywhere.
+- **There is no shared or observable state.** No replica can see what another
+  has locked out, and there is no endpoint to read or export the table.
+
+Running several replicas is therefore not a supported shape unless every request
+from one client is pinned to the same replica *and* you accept that a restart
+resets the counters. A shared store is not implemented; treat replication as
+unsupported rather than as a configuration detail.
+
 ## Configuration file
 
 Mount a TOML file read-only and point `FORMAUTH_CONFIG` at it; environment
@@ -40,8 +58,21 @@ Two files, both mounted read-only:
 
 | Container path | Contents | Permissions |
 |---|---|---|
-| `/run/formauth/htpasswd` | `user:bcrypt-hash` per line; `#` comments and blank lines ignored | `0600` root, or `0640 root:formauth` if the image runs unprivileged |
+| `/run/formauth/htpasswd` | `user:bcrypt-hash` per line; `#` comments and blank lines ignored | `0600 root:root` (the current image runs as root) |
 | `/run/formauth/secret` | at least 32 bytes of key material | same |
+
+Only bcrypt digests (`$2a$`, `$2b$`, `$2y$`) are accepted. A line in another
+format (`$apr1$`, `{SHA}`, classic `crypt`) or with a cost factor outside
+`04`–`14` is **refused at load** with one log line naming the user and the line
+number — never the hash — because bcrypt cannot check it and it would otherwise
+look like a wrong password forever. The cost ceiling exists because the cost is
+read from the file: an absurd value would block a request thread for minutes per
+attempt.
+
+bcrypt itself only looks at the **first 72 bytes** of a password. A longer
+password is hashed and compared as its 72-byte prefix, so two passwords sharing
+a 72-byte prefix are equivalent — pick passwords shorter than that, or use a
+passphrase whose first 72 bytes carry the entropy.
 
 The htpasswd file is re-read whenever its content changes, so adding or removing
 a user needs no restart. Removing a user also revokes that user's live cookies
@@ -113,8 +144,13 @@ Log output is one line per login, logout and lockout event, ISO-8601 UTC:
 ```
 2026-11-23T03:57:10Z formauth login ok user=admin ip=203.0.113.7
 2026-11-23T03:57:20Z formauth login failed user=- ip=203.0.113.7
-2026-11-23T03:57:20Z formauth rate limit tripped ip=203.0.113.7 lockout=900s
+2026-11-23T03:57:20Z formauth rate limit tripped ip=203.0.113.7 user=admin lockout=60s
+2026-11-23T03:57:31Z formauth login blocked (rate limit) ip=203.0.113.7 bucket=address retry_after=889s
 ```
+
+`bucket=address` is the per-address lockout and `bucket=username` is the
+per-username throttle; both are documented under [rate
+limiting](CONFIGURATION.md#rate-limiting).
 
 Request access logging is deliberately absent — the proxy already has it — so
 the log is small enough to bound with the container runtime's rotation.

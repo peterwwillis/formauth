@@ -6,6 +6,70 @@ the **wire contract**, not the implementation: a new option or header is a
 minor release, and any change to a status code, path default, cookie format or
 environment default is a major release.
 
+## [0.2.0]
+
+Two settings are added and two behaviours the proxy can see are changed. This is
+a pre-1.0 minor release, so the version does not move to 1.0; the changes below
+are called out because the wire contract moved and because one existing setting
+changed meaning. No proxy configuration change is needed for either.
+
+### Added
+- **`cookie_name`** (`FORMAUTH_COOKIE_NAME`, default `formauth`). The session
+  cookie name is now configuration. With `cookie_domain` set, every host in the
+  zone can overwrite the cookie, so a second application there that reuses the
+  name forces every visitor to log in again; renaming avoids the collision. A
+  value a browser would refuse is caught at startup.
+- **Per-username rate limiting.** A new counter throttles one username after
+  `max_failures` failures for `user_lockout` seconds (default `60`), from any
+  address, while a separate address-wide counter locks a client address out for
+  `lockout` seconds after `max_ip_failures` failures (default `50`) across all
+  usernames. One person mistyping behind an office NAT no longer locks out the
+  whole household; a spray from one address (or an IPv6 `/64`) still hits a
+  threshold per address, and the address counter is high enough that it takes a
+  spray rather than a typo. Both counters are bounded by `max_tracked_ips`, and
+  a success clears both for that address/username pair.
+- **HTTP/1.1.** `protocol_version` is set, so the proxy can keep a connection
+  open between gated requests instead of a new TCP connection per request.
+  Every response already carried `Content-Length`; a request whose body the gate
+  does not read is now answered with `Connection: close` rather than being kept
+  alive with unread bytes in the socket.
+
+### Changed
+- **Request paths are canonicalised before matching.** Duplicate slashes are
+  collapsed and a trailing slash is dropped, so `/_auth/login/` and
+  `/_auth//login` reach the login route instead of answering `404`. Matching
+  stays **case-sensitive**, because the proxy's route matching is. Configured
+  paths are stored in the same spelling (`login_path = "/_auth/login/"` is the
+  same setting), and two paths that canonicalise to the same value are refused
+  at startup. Wire-visible for exactly those requests: a `404` becomes the
+  route's normal status.
+- **`max_failures` now counts per username, not per client address.** The
+  address-wide threshold is the new `max_ip_failures` (`50`). The `429` for
+  five failures therefore carries a `Retry-After` around `user_lockout` (`60`s)
+  instead of `lockout` (`900`s); the long lockout is earned by an address-wide
+  spray.
+- **The htpasswd file is validated at load.** A line in a format bcrypt cannot
+  check (`$apr1$`, `{SHA}`, crypt) or with a cost factor outside `04`-`14` is
+  refused with one log line naming the user and the line number, never the
+  hash. It used to look exactly like a wrong password forever. The cost ceiling
+  exists because the cost is read from the file: an absurd value blocked a
+  request thread for minutes per attempt.
+- **`main()` no longer assumes it owns the process.** Signal handlers are
+  installed only on the main thread; embedding it in a test or supervisor gets
+  one log line and serves instead of raising `ValueError`.
+
+### Fixed
+- The `503` busy response still announced itself as `HTTP/1.0` after the
+  handler moved to HTTP/1.1.
+
+### Notes
+- bcrypt only looks at the first 72 bytes of a password. That was always true;
+  it is now documented in `docs/DEPLOYMENT.md` instead of listed as a silent
+  surprise.
+- The rate limiter is per process. A restart clears lockouts and N replicas
+  allow N times the attempts. `docs/DEPLOYMENT.md` now states that a single node
+  is the supported shape and replication is not.
+
 ## [0.1.0]
 
 First release: the extraction itself. Every path, bar the additions below,
@@ -112,5 +176,6 @@ coordinated deployment change, so none of them belong in an extraction release:
 - No CSP, no `X-Content-Type-Options`, no anti-CSRF token on the login POST
   (`SameSite=Lax` plus same-origin-only `next` is the current reasoning).
 - Unsupported methods answer the stdlib `501` rather than `405` with `Allow`.
-- Passwords longer than 72 bytes are silently truncated by bcrypt.
 - No metrics endpoint.
+- The rate limiter has no shared store, so replicated deployments do not share
+  lockouts (documented as unsupported, not planned for 1.0).

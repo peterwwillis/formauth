@@ -19,6 +19,6 @@ environment or the module import order.
 from .config import Config, ConfigError
 from .http import build_server
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = ["Config", "ConfigError", "__version__", "build_server"]
