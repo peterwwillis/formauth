@@ -1,0 +1,16 @@
+{
+  "id": "ding-849f31b5",
+  "title": "Harden htpasswd parsing: non-bcrypt lines fail silently, cost is unbounded",
+  "description": "CredentialStore.verify returns False when bcrypt raises ValueError, so an htpasswd line using a non-bcrypt format ($apr1$, {SHA}, crypt) looks exactly like a wrong password forever, with no diagnostic. The bcrypt cost comes from the file, so a pathological cost factor blocks a request thread for minutes; passwords longer than 72 bytes are silently truncated.\n\nFix: validate the digest format at load and log one line naming the offending user/line (never the hash), cap the accepted cost factor, and document the 72-byte limit.",
+  "type": "task",
+  "priority": 3,
+  "status": "open",
+  "tags": [
+    "credentials",
+    "htpasswd"
+  ],
+  "created_at": "2026-11-28T06:44:32.836341783Z",
+  "updated_at": "2026-11-28T06:44:32.836341783Z",
+  "version": 1,
+  "hash": "b395e86334901d14c4dd0ee0315c12c8a1f725c13feb286dc7118c0bd3eecb7d"
+}
