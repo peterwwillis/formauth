@@ -41,9 +41,14 @@ LABEL org.opencontainers.image.title="formauth" \
       org.opencontainers.image.created="${CREATED}" \
       org.opencontainers.image.licenses="MIT"
 
+# The package defaults to binding 127.0.0.1. Inside a container that is
+# unreachable from outside its own network namespace, so the image states the
+# wildcard explicitly: containment comes from how the port is published
+# (127.0.0.1:19000:8080 in the deployment), never from a listen default.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    FORMAUTH_PORT=8080
+    FORMAUTH_PORT=8080 \
+    FORMAUTH_BIND=0.0.0.0
 
 COPY --from=build /install /usr/local
 

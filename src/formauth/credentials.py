@@ -10,6 +10,7 @@ hashing it is free.
 from __future__ import annotations
 
 import hashlib
+import os
 import threading
 
 import bcrypt
@@ -31,8 +32,11 @@ class CredentialStore:
         self.path = path
         self._users: dict[str, bytes] = {}
         self._digest: bytes | None = None
+        self._stamp: tuple[int, int, int] | None = None
         self._lock = threading.Lock()
         self._dummy: bytes | None = None
+        #: How many times the file was actually parsed (diagnostic and test hook).
+        self.reloads = 0
 
     @property
     def dummy_hash(self) -> bytes:
@@ -67,11 +71,22 @@ class CredentialStore:
             return dict(self._load_locked())
 
     def _load_locked(self) -> dict[str, bytes]:
+        # This runs on every request (it is how a removed user's cookie is
+        # revoked), so the steady state must not touch the file: one stat, and
+        # the read + hash only when the file has visibly moved.
+        try:
+            info = os.stat(self.path)
+        except OSError:
+            return self._users
+        stamp = (info.st_mtime_ns, info.st_size, info.st_ino)
+        if stamp == self._stamp:
+            return self._users
         try:
             with open(self.path, "rb") as handle:
                 raw = handle.read()
         except OSError:
             return self._users
+        self._stamp = stamp
         digest = hashlib.sha256(raw).digest()
         if digest == self._digest:
             return self._users
@@ -85,6 +100,7 @@ class CredentialStore:
                 users[user] = hashed.encode()
         self._users = users
         self._digest = digest
+        self.reloads += 1
         log(f"loaded {len(users)} user(s) from {self.path}")
         return self._users
 

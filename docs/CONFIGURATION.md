@@ -31,6 +31,7 @@ health_path = "/healthz"
 | Variable | File key | Default | Meaning |
 |---|---|---|---|
 | `FORMAUTH_PORT` | `port` | `8080` | Container listen port. `0` asks the OS for a free port (tests only). |
+| `FORMAUTH_BIND` | `bind` | `127.0.0.1` | Address to listen on. Loopback by default, so the gate is only reachable through a proxy on the same host; a container sets `0.0.0.0` or `::` and relies on port publishing for isolation. |
 | `FORMAUTH_COOKIE_DOMAIN` | `cookie_domain` | *(empty)* | Parent zone for the shared cookie. Empty means host-only, so one login per hostname. |
 | `FORMAUTH_LIFETIME` | `lifetime` | `604800` | Cookie lifetime in seconds. |
 | `FORMAUTH_HTPASSWD` | `htpasswd_path` | `/run/formauth/htpasswd` | bcrypt htpasswd file: one `user:hash` per line, `#` comments and blank lines ignored. |
@@ -50,6 +51,27 @@ health_path = "/healthz"
 
 Select the file with `--config PATH` or with `FORMAUTH_CONFIG` (which is the
 only setting that has no file key — it is how the file is found).
+
+## Listening address
+
+`bind` defaults to `127.0.0.1`: the gate is not on the network unless you put it
+there. That is the right default for a service behind a proxy on the same host,
+and it makes an exposed gate a visible line in a config file rather than an
+implementation detail.
+
+Inside a container the wildcard is required, because loopback there is not
+reachable from outside its own network namespace. The image therefore sets
+`FORMAUTH_BIND=0.0.0.0` explicitly; the container is kept off the network by how
+its port is **published**, not by the listen address:
+
+```yaml
+ports:
+  - "127.0.0.1:8080:8080"   # the boundary is here
+```
+
+`::` listens dual-stack, and IPv4 peers then arrive as `::ffff:a.b.c.d` — that
+form is normalised before any trusted-proxy decision, so it is not mistaken for
+an untrusted address.
 
 ## Trusted proxies
 
@@ -85,6 +107,15 @@ strictest setting and the right one when formauth is reached directly rather
 than through a proxy. A public peer can never be trusted: it cannot match
 loopback or a private CIDR, and a value that is not a valid address falls back
 to the socket peer so it can neither bypass the limiter nor inject a log line.
+
+The header itself is read **right to left**: every hop appended by a trusted
+proxy is skipped, and the first address that is not a trusted proxy is the
+client. That matters because proxies differ — Caddy replaces
+`X-Forwarded-For`, while nginx's `$proxy_add_x_forwarded_for` and HAProxy's
+`option forwardfor` append to whatever the client sent. Reading the left-most
+entry would let a client pick its own rate-limit bucket and forge the address in
+the log on those proxies; the right-most untrusted entry cannot be chosen by the
+client.
 
 ## Configuring the paths and the proxy together
 

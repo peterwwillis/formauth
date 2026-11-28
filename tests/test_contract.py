@@ -308,6 +308,7 @@ def test_documented_defaults() -> None:
     assert config.lockout == 900
     assert config.cookie_name == "formauth"
     assert config.max_body == 8192
+    assert config.bind == "127.0.0.1"
     # Loopback only: a forwarded header is believed only when asked for.
     assert config.is_trusted_proxy("127.0.0.1")
     assert not config.is_trusted_proxy("10.0.0.1")
@@ -325,6 +326,7 @@ def test_every_documented_variable_is_read() -> None:
             "FORMAUTH_MAX_FAILURES": "2",
             "FORMAUTH_FAILURE_WINDOW": "30",
             "FORMAUTH_LOCKOUT": "60",
+            "FORMAUTH_BIND": "0.0.0.0",
             "FORMAUTH_TRUSTED_PROXIES": "127.0.0.1/32",
             "FORMAUTH_SOCKET_TIMEOUT": "2.5",
             "FORMAUTH_MAX_TRACKED_IPS": "7",
@@ -335,6 +337,7 @@ def test_every_documented_variable_is_read() -> None:
         }
     )
     assert config.port == 9001
+    assert config.bind == "0.0.0.0"
     assert config.cookie_domain == "example.test"
     assert config.lifetime == 120
     assert config.htpasswd_path == "/tmp/htpasswd"
@@ -400,6 +403,15 @@ def test_legacy_aliases_can_be_switched_off(cfg: Config) -> None:
         reply = client.request("POST", "/login", "user=admin&password=correct-horse")
         assert reply.status == 404
         assert client.request("GET", "/logout").status == 404
+    finally:
+        stop(server)
+
+
+def test_the_server_binds_where_it_is_told(cfg: Config) -> None:
+    server = start(replace(cfg, port=0, bind="127.0.0.1"))
+    try:
+        assert server.server_address[0] == "127.0.0.1"
+        assert Client(server).request("GET", "/healthz").status == 200
     finally:
         stop(server)
 

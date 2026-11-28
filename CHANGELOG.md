@@ -16,6 +16,12 @@ behaves byte-for-byte as the implementation it replaces.
   file whose keys are the `Config` field names. Precedence is defaults < file <
   environment. Unknown keys are refused rather than ignored, and every value is
   type-checked and range-checked before the server starts.
+- **`bind` (default `127.0.0.1`).** The listen address is configuration, not a
+  hard-coded wildcard. The package defaults to loopback so a gate is never on a
+  network by accident; the image states `0.0.0.0` explicitly because a container
+  needs it, and the isolation comes from how the port is published. `::`
+  listens dual-stack and IPv4-mapped peers (`::ffff:a.b.c.d`) are normalised
+  before any trusted-proxy decision.
 - **Configurable paths.** `check_path`, `login_path`, `logout_path`,
   `health_path`, plus `login_aliases` / `logout_aliases`. The login form's
   `action` is rendered from `login_path`, so the page cannot post somewhere the
@@ -28,7 +34,10 @@ behaves byte-for-byte as the implementation it replaces.
   `private`, `none`; **the default is `loopback` only**, so a header is a
   privilege granted explicitly. An `X-Forwarded-For` value that is not a valid
   address falls back to the socket peer, so it can neither bypass the rate
-  limiter nor inject a log line.
+  limiter nor inject a log line. The header is read right-to-left — hops written
+  by trusted proxies are skipped and the first untrusted address is the client —
+  so a client-supplied prefix cannot pick its own rate-limit bucket on a proxy
+  that appends (nginx `$proxy_add_x_forwarded_for`, HAProxy `forwardfor`).
 - `FORMAUTH_SOCKET_TIMEOUT` (default `10`): a connection that stays silent is
   closed, instead of holding a thread forever.
 - `FORMAUTH_MAX_TRACKED_IPS` (default `10000`): the rate-limiter table is swept
@@ -60,6 +69,14 @@ behaves byte-for-byte as the implementation it replaces.
 - The credential reload key is a hash of the file contents instead of
   `(mtime_ns, size)`, so an edit that keeps the same size inside one timestamp
   tick is still picked up.
+- The health probe no longer consults `http_proxy`/`HTTP_PROXY`: a container in
+  an environment that injects proxy variables used to be permanently unhealthy.
+- `cookie_domain` is validated at startup (no port, scheme, path, whitespace or
+  empty labels) instead of producing a `Set-Cookie` the browser silently drops
+  and a login loop with no diagnostic. One leading dot is stripped.
+- The htpasswd file is stat-ed per request instead of read and hashed: the read
+  now happens only when the file actually changed, which keeps revocation
+  immediate without per-request I/O on the hot path.
 - The dummy hash used for unknown usernames copies the cost factor from the
   stored digests. Previously it used bcrypt's default cost, so an unknown
   username was measurably faster (or slower) than a wrong password whenever the

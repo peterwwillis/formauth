@@ -69,6 +69,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+#: Never route the loopback health probe through a proxy: urlopen's default
+#: opener honours http_proxy/HTTP_PROXY, which turns a healthy container into a
+#: permanently unhealthy one in any environment that injects proxy variables.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+
+
 def health_url(config: Config) -> str:
     """The URL the health check probes, derived from the configuration.
 
@@ -87,10 +93,9 @@ def _probe_health(config: Config) -> int:
     """
     url = health_url(config)
     try:
-        # Loopback, never user input: the only URL this process ever calls.
-        # The URL is built from our own config (loopback + a configured path),
-        # so no user-controlled scheme or host can reach this call.
-        with urllib.request.urlopen(url, timeout=3) as response:  # noqa: S310
+        # Loopback, never user input: the only URL this process ever calls, and
+        # the opener has no proxies configured.
+        with _OPENER(url, timeout=3) as response:
             return 0 if response.status == 200 else 1
     except (OSError, ValueError) as exc:
         print(f"formauth: health check failed ({url}): {exc}", file=sys.stderr, flush=True)

@@ -57,14 +57,26 @@ docker run --rm caddy caddy hash-password --plaintext 'hunter2'
 
 ## Publishing
 
-Publish the port on **loopback only**. The gate is not designed to face a
-client directly: it speaks plain HTTP, trusts forwarded headers from a peer it
-recognises, and has no TLS of its own.
+Two separate things, and both matter:
+
+- **`bind`** is the address the process listens on. The package defaults to
+  `127.0.0.1`; the image sets `FORMAUTH_BIND=0.0.0.0` because loopback inside a
+  container is not reachable from outside its own network namespace.
+- **`ports`** is the boundary. Publish on **loopback only**:
 
 ```yaml
 ports:
   - "127.0.0.1:8080:8080"
 ```
+
+The gate is not designed to face a client directly: it speaks plain HTTP, trusts
+forwarded headers from a peer it recognises, and has no TLS of its own. `docker
+run -p 8080:8080` or `network_mode: host` puts it on the network in cleartext —
+and since the cookie is always `Secure`, browsers will not even send it over
+plain HTTP, so the gate would be exposed *and* unusable.
+
+On a host with IPv6, `bind = "::"` listens dual-stack; IPv4 peers then arrive as
+`::ffff:a.b.c.d` and are normalised before any trust decision.
 
 ## Pinning
 
@@ -145,7 +157,9 @@ the middleware.
 ## Behind a containerised proxy
 
 `trusted_proxies` defaults to **loopback only**: a forwarded header is a
-privilege, and it is granted explicitly.
+privilege, and it is granted explicitly. The header is read right-to-left, so it
+does not matter whether the proxy replaces `X-Forwarded-For` (Caddy) or appends
+to it (nginx `$proxy_add_x_forwarded_for`, HAProxy `option forwardfor`).
 
 A proxy in a sibling container does not arrive from loopback — it reaches the
 container through the Docker bridge gateway (`172.17.0.1` and friends). With the

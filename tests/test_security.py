@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from conftest import SECRET, Client, make_htpasswd, start, stop
+from conftest import Client, make_htpasswd, start, stop
 from formauth.config import Config
-from formauth.http import FormAuthServer, build_server
+from formauth.http import FormAuthServer
 from formauth.rate_limit import RateLimiter
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +47,40 @@ def test_forwarded_for_is_used_from_a_trusted_peer(cfg: Config) -> None:
         for _ in range(2):
             assert client.login("admin", "wrong", ip="203.0.113.1").status in (401, 429)
         assert client.login("admin", "wrong", ip="203.0.113.1").status == 429
+    finally:
+        stop(server)
+
+
+def test_forged_prefix_cannot_choose_its_own_bucket(cfg: Config) -> None:
+    """Appending proxies (nginx $proxy_add_x_forwarded_for) put the client last.
+
+    The left-most element is whatever the client sent, so keying on it would let
+    an attacker pick a fresh rate-limit bucket for every attempt.
+    """
+    server = start(replace(cfg, port=0))
+    try:
+        client = Client(server)
+        statuses = [
+            client.login("admin", "wrong", ip=f"198.51.100.{index}, 203.0.113.9").status
+            for index in (1, 2, 3)
+        ]
+        assert statuses[:2] == [401, 401]
+        assert statuses[2] == 429
+    finally:
+        stop(server)
+
+
+def test_forwarded_for_skips_the_proxy_appended_hop(cfg: Config) -> None:
+    """With the proxy's own address appended, the real client is the hop before it."""
+    server = start(replace(cfg, port=0))
+    try:
+        client = Client(server)
+        statuses = [
+            client.login("admin", "wrong", ip=f"198.51.100.{index}, 203.0.113.9, 127.0.0.1").status
+            for index in (1, 2, 3)
+        ]
+        assert statuses[:2] == [401, 401]
+        assert statuses[2] == 429
     finally:
         stop(server)
 
@@ -171,6 +205,17 @@ def test_concurrent_failures_share_one_bucket(client: Client, server: FormAuthSe
 
 
 # -- credential store ------------------------------------------------------
+def test_unchanged_htpasswd_is_not_re_read_per_request(
+    client: Client, server: FormAuthServer
+) -> None:
+    """The hot path must be a stat, not open+read+hash."""
+    before = server.app.credentials.reloads
+    for _ in range(5):
+        assert client.request("GET", "/check").status == 401
+    # The first request loads; the rest take the stat fast path.
+    assert server.app.credentials.reloads == before + 1
+
+
 def test_htpasswd_reload_picks_up_a_new_password(client: Client, htpasswd: Path) -> None:
     assert client.login("admin", "correct-horse").status == 302
     make_htpasswd(htpasswd, {"admin": "new-password"})
@@ -202,15 +247,8 @@ def test_unknown_user_costs_about_the_same_as_a_wrong_password(client: Client) -
 
 
 # -- IPv6 ------------------------------------------------------------------
-class _IPv6Server(FormAuthServer):
-    address_family = socket.AF_INET6
-
-
-def test_ipv6_peer_is_served_and_trusted(cfg: Config) -> None:
-    unused = build_server(replace(cfg, port=0), secret=SECRET)
-    server = _IPv6Server(("::1", 0), unused.app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+def test_ipv6_listener_is_served_and_trusted(cfg: Config) -> None:
+    server = start(replace(cfg, port=0, bind="::1"))
     try:
         client = Client(server, host="::1")
         reply = client.login("admin", "correct-horse", ip="203.0.113.7")
@@ -220,7 +258,6 @@ def test_ipv6_peer_is_served_and_trusted(cfg: Config) -> None:
         )
     finally:
         stop(server)
-        unused.server_close()
 
 
 # -- public release hygiene -------------------------------------------------

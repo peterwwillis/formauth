@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, fields
@@ -43,6 +44,10 @@ DEFAULT_TRUSTED_PROXIES = "loopback"
 TRUST_NOBODY = frozenset({"none", "off", "false", "0", "-"})
 
 _Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+_Address = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+#: One DNS label: alphanumeric at both ends, hyphens inside, at most 63 chars.
+_DOMAIN_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 
 _INT_RANGES: dict[str, tuple[int, int | None]] = {
     "port": (0, 65535),
@@ -53,6 +58,7 @@ _INT_RANGES: dict[str, tuple[int, int | None]] = {
     "max_tracked_ips": (1, None),
 }
 _FLOAT_FIELDS = {"socket_timeout"}
+_IP_FIELDS = {"bind"}
 _STR_FIELDS = {"cookie_domain", "htpasswd_path", "secret_path"}
 _PATH_FIELDS = {"check_path", "login_path", "logout_path", "health_path"}
 _ALIAS_FIELDS = {"login_aliases", "logout_aliases"}
@@ -76,6 +82,17 @@ class Config:
         metadata={
             "env": "FORMAUTH_PORT",
             "doc": "Container listen port. `0` asks the OS for a free port (tests only).",
+        },
+    )
+    bind: str = field(
+        default="127.0.0.1",
+        metadata={
+            "env": "FORMAUTH_BIND",
+            "doc": (
+                "Address to listen on. Loopback by default, so the gate is only "
+                "reachable through a proxy on the same host; a container sets "
+                "`0.0.0.0` or `::` and relies on port publishing for isolation."
+            ),
         },
     )
     cookie_domain: str = field(
@@ -209,6 +226,11 @@ class Config:
 
     def __post_init__(self) -> None:
         _validate_paths(self)
+        _validate_host("bind", self.bind, where="bind")
+        domain = _normalise_cookie_domain(self.cookie_domain)
+        if domain != self.cookie_domain:
+            # Frozen, but normalising a leading dot is the documented behaviour.
+            object.__setattr__(self, "cookie_domain", domain)
 
     # -- derived views ----------------------------------------------------
     @property
@@ -223,9 +245,8 @@ class Config:
 
     def is_trusted_proxy(self, address: str) -> bool:
         """True when ``address`` is a peer whose ``X-Forwarded-*`` headers we believe."""
-        try:
-            parsed = ipaddress.ip_address(address)
-        except ValueError:
+        parsed = normalise_ip(address)
+        if parsed is None:
             return False
         return any(
             network.version == parsed.version and parsed in network
@@ -336,6 +357,11 @@ def _convert(name: str, raw: Any, *, where: str) -> Any:
             raise ConfigError(f"{where}: {name} must be greater than zero")
         return float(raw)
 
+    if name in _IP_FIELDS:
+        if not isinstance(raw, str):
+            raise ConfigError(f"{where}: {name} must be a string, got {raw!r}")
+        return _validate_host(name, raw.strip(), where=where)
+
     if name in _STR_FIELDS:
         if not isinstance(raw, str):
             raise ConfigError(f"{where}: {name} must be a string, got {raw!r}")
@@ -370,6 +396,59 @@ def _as_list(raw: Any, *, where: str, name: str) -> list[str]:
     else:
         raise ConfigError(f"{where}: {name} must be a list or a comma separated string")
     return tokens
+
+
+def _validate_host(name: str, value: str, *, where: str) -> str:
+    """A listen address must be an IP literal, never a hostname we would resolve."""
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError as exc:
+        raise ConfigError(
+            f"{where}: {name}={value!r} is not an IP address to listen on "
+            f"(expected something like 127.0.0.1, 0.0.0.0, ::1 or ::)"
+        ) from exc
+
+
+def _normalise_cookie_domain(value: str) -> str:
+    """Accept a domain, strip one leading dot, reject anything a browser drops.
+
+    A cookie whose ``Domain`` attribute is invalid (a port, a path, spaces, an
+    empty label) is silently discarded by the browser, which turns into a login
+    loop with no diagnostic at either end. Better to refuse to start.
+    """
+    domain = value.strip()
+    if domain.startswith("."):
+        domain = domain[1:]
+    if not domain:
+        if value.strip():
+            raise ConfigError(f"cookie_domain={value!r} is not a domain name")
+        return ""
+    if len(domain) > 253:
+        raise ConfigError("cookie_domain is longer than 253 characters")
+    for label in domain.split("."):
+        if not _DOMAIN_LABEL.match(label):
+            raise ConfigError(
+                f"cookie_domain={value!r} is not a valid domain name "
+                f"({label!r} is not a label: no port, scheme, path, whitespace "
+                f"or empty labels)"
+            )
+    return domain
+
+
+def normalise_ip(value: str) -> _Address | None:
+    """Parse an address, folding IPv4-mapped IPv6 to IPv4.
+
+    A dual-stack listener reports IPv4 peers as ``::ffff:127.0.0.1``; without
+    this, no IPv4 trusted-proxy range would ever match and the forwarded
+    headers would be ignored.
+    """
+    try:
+        parsed = ipaddress.ip_address(value.strip())
+    except ValueError:
+        return None
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+        return parsed.ipv4_mapped
+    return parsed
 
 
 def _validate_path(name: str, value: str, *, where: str) -> str:

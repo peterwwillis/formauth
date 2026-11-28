@@ -29,6 +29,88 @@ def test_trusted_proxies_default_to_loopback_only() -> None:
     assert not config.is_trusted_proxy("not-an-ip")
 
 
+def test_bind_defaults_to_loopback() -> None:
+    """The gate is not on the network unless a deployment says so."""
+    assert Config().bind == "127.0.0.1"
+
+
+@pytest.mark.parametrize("value", ["0.0.0.0", "::", "127.0.0.1", "::1", "10.0.0.5"])
+def test_bind_accepts_ip_literals_from_the_environment(value: str) -> None:
+    assert Config.load({"FORMAUTH_BIND": value}).bind == value
+
+
+def test_bind_accepts_an_ip_from_the_file(tmp_path: Path) -> None:
+    path = _write(tmp_path, 'bind = "::1"\n')
+    assert Config.load(env={}, config_path=str(path)).bind == "::1"
+
+
+@pytest.mark.parametrize("value", ["localhost", "gate.example.test", "0.0.0.0:8080", "127.0.0.1/8"])
+def test_bind_rejects_a_hostname(value: str) -> None:
+    # Resolving a name at startup would depend on DNS at exactly the wrong time.
+    with pytest.raises(ConfigError, match="not an IP address to listen on"):
+        Config.load({"FORMAUTH_BIND": value})
+
+
+def test_bind_is_validated_on_direct_construction() -> None:
+    with pytest.raises(ConfigError, match="not an IP address to listen on"):
+        Config(bind="localhost")
+
+
+def test_ipv4_mapped_peers_are_trusted() -> None:
+    """A dual-stack listener reports IPv4 peers as ::ffff:a.b.c.d."""
+    loopback = Config()
+    assert loopback.is_trusted_proxy("::ffff:127.0.0.1")
+    assert not loopback.is_trusted_proxy("::ffff:203.0.113.7")
+
+    private = Config(trusted_proxies=parse_networks("private"))
+    assert private.is_trusted_proxy("::ffff:10.1.2.3")
+    assert private.is_trusted_proxy("::ffff:172.17.0.1")
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["example.com", "a.example.com", "example.test", "corp", "my-sub.example.co.uk"],
+)
+def test_cookie_domain_accepts_domains(value: str) -> None:
+    assert Config(cookie_domain=value).cookie_domain == value
+
+
+def test_cookie_domain_strips_one_leading_dot() -> None:
+    assert Config(cookie_domain=".example.com").cookie_domain == "example.com"
+
+
+def test_empty_cookie_domain_is_allowed() -> None:
+    assert Config(cookie_domain="").cookie_domain == ""
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "example.com:8443",
+        "example.com/path",
+        "exa mple.com",
+        "example..com",
+        "-example.com",
+        "example.com.",
+        "https://example.com",
+        ".",
+    ],
+)
+def test_cookie_domain_rejects_values_a_browser_would_discard(value: str) -> None:
+    # An ignored Domain attribute is a login loop with no diagnostic anywhere.
+    with pytest.raises(ConfigError, match="cookie_domain"):
+        Config(cookie_domain=value)
+
+
+def test_cookie_domain_is_validated_from_env_and_file(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="cookie_domain"):
+        Config.load({"FORMAUTH_COOKIE_DOMAIN": "example.com:8443"})
+
+    path = _write(tmp_path, 'cookie_domain = "example.com:8443"\n')
+    with pytest.raises(ConfigError, match="cookie_domain"):
+        Config.load(env={}, config_path=str(path))
+
+
 def test_path_defaults_are_the_documented_contract() -> None:
     config = Config()
     assert config.check_path == "/check"

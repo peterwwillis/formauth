@@ -4,6 +4,8 @@
 # container gets FORMAUTH_CONFIG and nothing else.
 
 port = 8080
+# The package defaults to loopback; a container has to state the wildcard.
+bind = "0.0.0.0"
 cookie_domain = "example.test"
 lifetime = 604800
 htpasswd_path = "/run/formauth/htpasswd"

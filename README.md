@@ -79,14 +79,18 @@ location = /_auth/check {
 	proxy_pass http://127.0.0.1:8080/check;
 	proxy_set_header X-Forwarded-Uri $request_uri;
 	proxy_set_header X-Forwarded-Host $host;
-	proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+	# Overwrite rather than append: the client's own X-Forwarded-For is not
+	# evidence. (formauth walks the header right-to-left anyway, so appending
+	# is safe — overwriting is simply one less thing to reason about.)
+	proxy_set_header X-Forwarded-For $remote_addr;
 	proxy_pass_request_body off;
 }
 
 location /_auth/ {
 	proxy_pass http://127.0.0.1:8080/;
 	proxy_set_header Host $host;
-	proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+	# Same rule as the auth subrequest: overwrite, do not append.
+	proxy_set_header X-Forwarded-For $remote_addr;
 }
 
 location / {
@@ -148,6 +152,7 @@ Formauth environment variables:
 
 | Variable | File key | Default | Meaning |
 |---|---|---|---|
+| `FORMAUTH_BIND` | `bind` | `127.0.0.1` | listen address; the image sets `0.0.0.0` explicitly |
 | `FORMAUTH_COOKIE_DOMAIN` | `cookie_domain` | *(empty)* | parent zone for the shared cookie; empty = host-only |
 | `FORMAUTH_LIFETIME` | `lifetime` | `604800` | cookie lifetime, seconds |
 | `FORMAUTH_HTPASSWD` | `htpasswd_path` | `/run/formauth/htpasswd` | bcrypt htpasswd file, mount it read-only |
@@ -157,8 +162,11 @@ Formauth environment variables:
 | `FORMAUTH_LOGIN_PATH` | `login_path` | `/_auth/login` | path the form posts to |
 | `FORMAUTH_LOGOUT_PATH` | `logout_path` | `/_auth/logout` | path that clears the cookie |
 
-There are two things to make sure of:
+There are three things to make sure of:
 
+- **`bind` defaults to loopback.** A container sets `0.0.0.0` (the image does)
+  and is kept private by publishing its port on `127.0.0.1`, because loopback
+  inside a container is not reachable from outside it.
 - **`trusted_proxies` defaults to loopback only.** A forwarded header is
   believed only when you say so. A proxy in a *sibling container* reaches you
   from the Docker bridge gateway (`172.17.0.1`), not from `127.0.0.1`, so that
@@ -188,8 +196,9 @@ There are two things to make sure of:
   password, at the cost factor the file itself uses.
 - **Header trust:** `X-Forwarded-For` is only believed from a trusted proxy
   peer (loopback by default; private ranges or a specific CIDR on request), and
-  anything that is not a valid address falls back to the socket peer, so it can
-  neither bypass the limiter nor inject a log line.
+  it is read right-to-left, so a client-supplied prefix cannot choose its own
+  rate-limit bucket or forge the logged address on a proxy that appends.
+  Anything that is not a valid address falls back to the socket peer.
 - **Resource bounds:** request bodies over 8 KiB are refused unread, a silent
   connection is closed after `FORMAUTH_SOCKET_TIMEOUT`, and the rate-limiter
   table has a hard entry cap.

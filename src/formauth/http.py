@@ -8,13 +8,14 @@ version bump and a coordinated deployment change.
 
 from __future__ import annotations
 
-import ipaddress
+import contextlib
+import socket
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import cast
 from urllib.parse import parse_qs, urlparse
 
-from .config import Config, read_secret
+from .config import Config, normalise_ip, read_secret
 from .credentials import CredentialStore
 from .log import log
 from .rate_limit import RateLimiter
@@ -44,8 +45,20 @@ class FormAuthServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, address: tuple[str, int], app: App) -> None:
+        # The address family follows the configured listen address, so a
+        # deployment can choose loopback, a wildcard, or IPv6.
+        self.address_family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
         self.app = app
         super().__init__(address, Handler)
+
+    def server_bind(self) -> None:
+        # A wildcard IPv6 listener also answers IPv4, arriving as
+        # ::ffff:a.b.c.d — which is why peers are normalised before any trust
+        # decision. Platform support varies, so a refusal is not fatal.
+        if self.address_family == socket.AF_INET6:
+            with contextlib.suppress(OSError):  # pragma: no cover - platform dependent
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -70,21 +83,28 @@ class Handler(BaseHTTPRequestHandler):
     def _client_ip(self) -> str:
         """The visitor's address, believed only from a trusted proxy peer.
 
-        Poisoned or unparsable ``X-Forwarded-For`` falls back to the socket
-        peer: the value is used as a rate-limit key and written to a log line,
-        so it must never be arbitrary client text.
+        ``X-Forwarded-For`` is walked from the **right**: every hop a trusted
+        proxy appended is skipped, and the first address that is not a trusted
+        proxy is the client. Taking the left-most entry instead trusts whatever
+        the client sent whenever the proxy appends rather than replaces
+        (nginx's ``$proxy_add_x_forwarded_for``, HAProxy's ``option
+        forwardfor``), which is a rate-limit bypass and a forged log field.
+
+        Poisoned or unparsable values fall back to the socket peer: the result
+        is used as a rate-limit key and written to a log line, so it must never
+        be arbitrary client text.
         """
-        peer = self.client_address[0]
+        peer = str(normalise_ip(self.client_address[0]) or self.client_address[0])
         if not self.app.config.is_trusted_proxy(peer):
             return peer
-        forwarded = self.headers.get("X-Forwarded-For", "")
-        if not forwarded:
-            return peer
-        candidate = forwarded.split(",")[0].strip()
-        try:
-            return str(ipaddress.ip_address(candidate))
-        except ValueError:
-            return peer
+        for part in reversed(self.headers.get("X-Forwarded-For", "").split(",")):
+            address = normalise_ip(part)
+            if address is None:
+                continue
+            candidate = str(address)
+            if not self.app.config.is_trusted_proxy(candidate):
+                return candidate
+        return peer
 
     def _reply(self, status: int, body: str, headers: dict[str, str] | None = None) -> None:
         data = body.encode()
@@ -243,6 +263,4 @@ def build_server(
             cookie_name=config.cookie_name,
         ),
     )
-    # Binds every interface *inside the container*; the deployment publishes it
-    # on loopback only, and the image has no other listener.
-    return FormAuthServer(("0.0.0.0", config.port), app)  # noqa: S104
+    return FormAuthServer((config.bind, config.port), app)
