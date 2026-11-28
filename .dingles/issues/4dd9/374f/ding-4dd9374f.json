@@ -1,0 +1,16 @@
+{
+  "id": "ding-4dd9374f",
+  "title": "Trusted-proxy matching fails for IPv4-mapped IPv6 peers",
+  "description": "Config.is_trusted_proxy compares network.version == parsed.version (src/formauth/config.py:227), so an IPv4-mapped IPv6 peer never matches the IPv4 ranges:\n\n    Config().is_trusted_proxy(\"::ffff:127.0.0.1\") -\u003e False        (verified)\n    ipaddress.ip_address(\"::ffff:127.0.0.1\") in ip_network(\"127.0.0.0/8\") -\u003e False\n\nToday this is latent (the server binds 0.0.0.0/AF_INET), but it becomes a live trap as soon as the bind setting allows :: or a dual-stack listener, or a proxy connects over an IPv4-mapped address: X-Forwarded-* would be silently ignored, collapsing every client into one rate-limit bucket and logging the proxy address.\n\nFix: normalise parsed.ipv4_mapped to the v4 address before matching, in is_trusted_proxy and for X-Forwarded-For candidates in Handler._client_ip.",
+  "type": "bug",
+  "priority": 1,
+  "status": "open",
+  "tags": [
+    "trusted-proxies",
+    "ipv6"
+  ],
+  "created_at": "2026-11-28T06:44:13.385375228Z",
+  "updated_at": "2026-11-28T06:44:13.385375228Z",
+  "version": 1,
+  "hash": "f7951c72e803dc512fe5fb2c14b4ce34a3436a9b67385aede3ee37d28f02c0e2"
+}
