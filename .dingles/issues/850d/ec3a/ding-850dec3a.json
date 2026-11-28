@@ -1,0 +1,16 @@
+{
+  "id": "ding-850dec3a",
+  "title": "htpasswd is re-read and hashed on every request",
+  "description": "Handler._cookie_user (src/formauth/http.py:144) calls CredentialStore.users(), which calls _load_locked (src/formauth/credentials.py:69-75): open + read + sha256 on EVERY request, including the /check hot path that runs for every gated request.\n\nFine for a 60-byte file on local disk. It assumes a small file on a fast local filesystem: on NFS or a projected/ConfigMap volume with slow or flaky I/O it adds per-request latency, and a transient read error silently keeps serving stale credentials.\n\nFix: fast path on stat (mtime_ns, size) returning the cached mapping, and only read + hash when the stamp changes. Keep a reload counter for tests.",
+  "type": "task",
+  "priority": 2,
+  "status": "open",
+  "tags": [
+    "credentials",
+    "performance"
+  ],
+  "created_at": "2026-11-28T06:44:32.190472496Z",
+  "updated_at": "2026-11-28T06:44:32.190472496Z",
+  "version": 1,
+  "hash": "50e6ac3c2d99dca6f2738a3597610a678b11086b33a0f3c35ba84b37afb60262"
+}
