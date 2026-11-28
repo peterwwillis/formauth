@@ -171,10 +171,19 @@ check: lint typecheck docs-check test ## Everything CI gates on, except e2e
 # -- release ---------------------------------------------------------------
 tag: ## Create the annotated version tag for the current commit
 	@test -z "$$(git status --porcelain)" || { echo "working tree is dirty: commit first"; exit 1; }
-	@git rev-parse -q --verify "refs/tags/$(GIT_TAG)" >/dev/null && \
-		{ echo "$(GIT_TAG) already exists at $$(git rev-parse --short '$(GIT_TAG)^{commit}')"; exit 0; } || true
-	git tag -a "$(GIT_TAG)" -m "formauth $(VERSION)"
-	@echo "tagged $$(git rev-parse --short HEAD) as $(GIT_TAG)"
+	@if git rev-parse -q --verify "refs/tags/$(GIT_TAG)" >/dev/null; then \
+		tagged=$$(git rev-parse '$(GIT_TAG)^{commit}'); head=$$(git rev-parse HEAD); \
+		if [ "$$tagged" = "$$head" ]; then \
+			echo "$(GIT_TAG) already tags HEAD ($$(git rev-parse --short HEAD))"; \
+		else \
+			echo "$(GIT_TAG) already exists at $$(echo $$tagged | cut -c1-12), not HEAD"; \
+			echo "bump the version in pyproject.toml, or move the tag deliberately"; \
+			exit 1; \
+		fi; \
+	else \
+		git tag -a "$(GIT_TAG)" -m "formauth $(VERSION)"; \
+		echo "tagged $$(git rev-parse --short HEAD) as $(GIT_TAG)"; \
+	fi
 
 release: check e2e smoke-image tag ## Tests must pass, then the image is version-tagged and the repo tagged
 	@printf '\nreleased locally:\n  image  %s\n  image  %s\n  tag    %s\n\n' '$(VERSION_TAG)' '$(IMAGE)' '$(GIT_TAG)'
