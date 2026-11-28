@@ -1,0 +1,16 @@
+{
+  "id": "ding-fd250f1f",
+  "title": "Validate cookie_domain at startup instead of emitting an ignored cookie",
+  "description": "cookie_domain is passed straight into Set-Cookie with no validation. A value such as example.com:8443, \" example.com\", a trailing slash, or an empty label produces a header browsers silently ignore, so the gate answers 401 forever (login loop) with no diagnostic anywhere.\n\nFix: validate at startup - strip one leading dot, require a dotted name of non-empty [A-Za-z0-9-] labels, reject : / ; whitespace and empty labels - and report it as the usual one-line ConfigError.",
+  "type": "task",
+  "priority": 2,
+  "status": "open",
+  "tags": [
+    "cookies",
+    "config"
+  ],
+  "created_at": "2026-11-28T06:44:32.08502153Z",
+  "updated_at": "2026-11-28T06:44:32.08502153Z",
+  "version": 1,
+  "hash": "a5925422d90d3a71bfb0644af737beb1772a7da84b12a85d053edeb68852e088"
+}
