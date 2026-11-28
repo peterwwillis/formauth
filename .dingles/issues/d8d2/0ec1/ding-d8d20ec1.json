@@ -4,13 +4,15 @@
   "description": "The cookie name (formauth) is fixed, and with cookie_domain set the cookie is readable and writable by every hostname in that zone. Any other application under the same parent domain can overwrite it and force every user to log in again (denial of service, not forgery - the HMAC still holds).\n\nOptions: make the name configurable (FORMAUTH_COOKIE_NAME) for collision avoidance, and document that all subdomains under cookie_domain are assumed to be trusted tenants.",
   "type": "task",
   "priority": 4,
-  "status": "open",
+  "status": "closed",
   "tags": [
     "cookies",
     "tenancy"
   ],
   "created_at": "2026-11-28T06:44:33.283691647Z",
-  "updated_at": "2026-11-28T06:44:33.283691647Z",
-  "version": 1,
-  "hash": "2d3225a1f6c74a04dc8e6387497c24a876aa14d0f2e3de6a9af38d8275b91045"
+  "updated_at": "2026-11-28T08:23:02.882838423Z",
+  "closed_at": "2026-11-28T08:23:02.882838253Z",
+  "closed_reason": "Resolved in 0.2.0 (9dbeb14): FORMAUTH_COOKIE_NAME / cookie_name is configurable (validated as an RFC 6265 token) so a name collision can be avoided; docs/CONFIGURATION.md states that every host under cookie_domain can overwrite the cookie and is assumed trusted (DoS only, HMAC still verifies).",
+  "version": 2,
+  "hash": "ea37b3aada21c1abf6ae5afb87d6028a794b3b3cc690c37fc4c0b6a76005fad8"
 }
