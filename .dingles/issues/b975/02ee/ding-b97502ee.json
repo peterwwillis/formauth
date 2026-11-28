@@ -1,0 +1,16 @@
+{
+  "id": "ding-b97502ee",
+  "title": "Rate limiter assumes one client per IP address",
+  "description": "The limiter is keyed on the client IP only and capped at max_tracked_ips entries with least-recently-seen eviction:\n\n- office/ISP NAT: one person failing logins locks out everybody behind that address\n- IPv6 privacy addresses: an attacker rotates through a /64 at no cost\n- the cap: an attacker with at least max_tracked_ips addresses evicts locked entries, so the memory bound is also a lockout bypass\n\nDecide between per-username counters alongside per-IP, a larger cap, or documenting the trade-off. Tracked here so the current behaviour is a decision, not an oversight.",
+  "type": "task",
+  "priority": 2,
+  "status": "open",
+  "tags": [
+    "rate-limit",
+    "security"
+  ],
+  "created_at": "2026-11-28T06:44:32.721763955Z",
+  "updated_at": "2026-11-28T06:44:32.721763955Z",
+  "version": 1,
+  "hash": "ab662f2d59136362ea738ae72cbb262f1b99fb1e99864b76a65c9f68403fca05"
+}
