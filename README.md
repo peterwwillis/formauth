@@ -19,17 +19,18 @@ layer, never a replacement.
   without a restart
 - no JavaScript on the login page
 
+
 ## 60-second quickstart
 
 ```sh
-# 1. a credential file (any bcrypt htpasswd source works; Caddy can produce one)
+# 1. Create a credential file (any bcrypt htpasswd source works; Caddy can produce one)
 htpasswd -cB ./htpasswd alice
 #    or: docker run --rm caddy caddy hash-password --plaintext 'hunter2'
 
-# 2. a signing key
+# 2. Create a signing key
 head -c 48 /dev/urandom | base64 > ./secret
 
-# 3. run it on loopback
+# 3. Run formauth app in a container on loopback
 docker run -d --name formauth -p 127.0.0.1:8080:8080 \
   -e FORMAUTH_COOKIE_DOMAIN=example.com \
   -v "$PWD/htpasswd:/run/formauth/htpasswd:ro" \
@@ -39,7 +40,10 @@ docker run -d --name formauth -p 127.0.0.1:8080:8080 \
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/healthz   # 200
 ```
 
+
 ## Caddy
+
+Example Caddy configuration:
 
 ```caddyfile
 example.com {
@@ -56,18 +60,18 @@ example.com {
 }
 ```
 
-`forward_auth` sorts before every `handle`, so a vhost cannot escape the gate.
-`/_auth/*` is excluded because it *is* the gate. The login form posts to
-`/_auth/login` on the same origin the visitor is already on.
+How it works:
+- `forward_auth` sorts before every `handle`, so a vhost cannot escape the gate.
+- `/_auth/*` is excluded because it *is* the gate. The login form posts to
+- `/_auth/login` on the same origin the visitor is already on.
+- The three values in that snippet are a pair with the service's own settings: `uri /check` ↔ `check_path`, and the ungated `/_auth/*` route ↔ `login_path` and `logout_path`.
+  - If you mount the gate under another prefix, change **both sides**.
+  - [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md#configuring-the-paths-and-the-proxy-together) has the worked example, and the end-to-end harness runs the suite against both pairings so a mismatch cannot ship quietly.
 
-The three values in that snippet are a pair with the service's own settings:
-`uri /check` ↔ `check_path`, and the ungated `/_auth/*` route ↔ `login_path` and
-`logout_path`. If you mount the gate under another prefix, change **both
-sides**. [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md#configuring-the-paths-and-the-proxy-together)
-has the worked example, and the end-to-end harness runs the suite against both
-pairings so a mismatch cannot ship quietly.
 
 ## nginx
+
+Example nginx configuration:
 
 ```nginx
 location = /_auth/check {
@@ -99,7 +103,10 @@ location @formauth {
 }
 ```
 
+
 ## Traefik
+
+Example Traefik configuration:
 
 ```yaml
 http:
@@ -120,12 +127,14 @@ http:
       service: app
 ```
 
-## Configuration
 
-Either environment variables or a TOML file — or both, with the environment
-winning. [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) is generated from the
-code so it cannot drift, and it documents each setting next to the proxy side
-it has to agree with.
+## Formauth Configuration
+
+You can use either environment variables, a TOML file, or both, with the environment winning.
+
+[`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) is generated from the code so it cannot drift, and it documents each setting next to the proxy side it has to agree with.
+
+Example formauth configuration file:
 
 ```toml
 # /etc/formauth.toml — mount it read-only and point FORMAUTH_CONFIG at it
@@ -134,6 +143,8 @@ lifetime = 604800
 trusted_proxies = ["loopback", "private"]
 login_path = "/_auth/login"
 ```
+
+Formauth environment variables:
 
 | Variable | File key | Default | Meaning |
 |---|---|---|---|
@@ -146,7 +157,7 @@ login_path = "/_auth/login"
 | `FORMAUTH_LOGIN_PATH` | `login_path` | `/_auth/login` | path the form posts to |
 | `FORMAUTH_LOGOUT_PATH` | `logout_path` | `/_auth/logout` | path that clears the cookie |
 
-Two things to get right:
+There are two things to make sure of:
 
 - **`trusted_proxies` defaults to loopback only.** A forwarded header is
   believed only when you say so. A proxy in a *sibling container* reaches you
@@ -158,11 +169,11 @@ Two things to get right:
   the `forward_auth` block, and the ungated route must cover `login_path` and
   `logout_path`. Change both sides in one commit.
 
+
 ## Deployment
 
-[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) covers the full runbook: credential
-permissions, loopback publishing, digest pinning, health checks, log lines,
-rotation and rollback.
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) covers the full runbook: credential permissions, loopback publishing, digest pinning, health checks, log lines rotation and rollback.
+
 
 ## Security model
 
@@ -188,6 +199,7 @@ rotation and rollback.
 Known limitations are tracked in [CHANGELOG.md](CHANGELOG.md) and pinned in the
 issue tracker rather than hidden here.
 
+
 ## Build and run it locally
 
 ```sh
@@ -199,9 +211,10 @@ make health                  # runs the image's own health check
 make stop
 ```
 
-`make build` tags the image with the version from `pyproject.toml`
-(`formauth:0.1.0`), and `make version` cross-checks that `pyproject.toml`,
-`formauth.__version__` and the Makefile agree before you tag anything.
+`make build` tags the image with the version from `pyproject.toml` (`formauth:0.1.0`)
+
+`make version` cross-checks that `pyproject.toml`, `formauth.__version__` and the Makefile agree before you tag anything.
+
 
 ## Development
 
@@ -213,8 +226,7 @@ make smoke-image             # run the built image on a scratch config
 make release                 # check + e2e + smoke-image, then tag image and repo
 ```
 
-Run without the Makefile if you prefer: `pytest`, `ruff check .`,
-`ruff format --check .`, `mypy src`, `./e2e/run.sh`.
+Run without the Makefile if you prefer: `pytest`, `ruff check .`, `ruff format --check .`, `mypy src`, `./e2e/run.sh`.
 
 The end-to-end harness asserts the observable contract: `401` with the form at
 the requested path, no redirect, one parent-domain cookie passing the gate on
@@ -222,15 +234,17 @@ two hostnames, tampered-cookie rejection, logout, and the lockout response. It
 runs twice — default paths, then the gate mounted under `/gate` — so a
 proxy/service path mismatch cannot ship.
 
-`make release` will not build anything until the tests pass: `check` and `e2e`
-are prerequisites, then the image is tagged `formauth:<version>` and the commit
-is tagged `v<version>`. Nothing is pushed; there is no remote.
+`make release` will not build anything until the tests pass. `make check` and `make e2e` are prerequisites.
+
+The image is tagged `formauth:<version>` and the commit is tagged `v<version>`.
+
 
 ## Versioning
 
 The version follows the **contract**, not the code. Adding a configuration
 option or a header is a minor release. Changing a status code, a path, a cookie
 format or a default is a major release. See [CHANGELOG.md](CHANGELOG.md).
+
 
 ## License
 
