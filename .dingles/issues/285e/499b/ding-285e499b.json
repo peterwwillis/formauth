@@ -4,13 +4,14 @@
   "description": "The login body is read with int(self.headers.get(\"Content-Length\", \"0\")); anything \u003c= 0 is refused with 401 without reading (src/formauth/http.py:168-177). A request with Transfer-Encoding: chunked has no Content-Length, so it can never log in.\n\nBrowsers always send Content-Length for a form POST, so this only bites when a hop re-chunks the body (some BFFs and reverse proxies do). Decide: accept chunked up to max_body, or document that Content-Length is required.",
   "type": "task",
   "priority": 2,
-  "status": "open",
+  "status": "in_progress",
+  "assignee": "peterw",
   "tags": [
     "http",
     "bodies"
   ],
   "created_at": "2026-11-28T06:44:32.401137101Z",
-  "updated_at": "2026-11-28T06:44:32.401137101Z",
-  "version": 1,
-  "hash": "750f37fea0a9985aab3b3b158ef7dbc2a9fbbbc73dbc2845d6511cec444b2c2f"
+  "updated_at": "2026-11-28T08:00:46.311759728Z",
+  "version": 2,
+  "hash": "c21c31861648b26c0c0ecbcb81244bb087f06938511cb0d4762492078cee6a77"
 }
