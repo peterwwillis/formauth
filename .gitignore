@@ -15,7 +15,8 @@ dist/
 .mypy_cache/
 .ruff_cache/
 
-# local credentials in the dev harness and the e2e fixtures
+# local credentials in the dev harness, and scratch dirs from the harnesses
 dev/htpasswd
 dev/secret
 e2e/fixtures/
+.smoke/

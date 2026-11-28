@@ -14,8 +14,7 @@ coverage — are ordinary changes.
 ## Getting set up
 
 ```sh
-python -m venv .venv && . .venv/bin/activate
-pip install -e '.[dev]'
+make venv          # .venv + the package with dev extras
 ```
 
 Python 3.11 or newer. `bcrypt` is the only runtime dependency.
@@ -23,15 +22,18 @@ Python 3.11 or newer. `bcrypt` is the only runtime dependency.
 ## Before you open a pull request
 
 ```sh
-ruff check . && ruff format --check .
-mypy src
-pytest
-./e2e/run.sh
+make check         # ruff, format, mypy, generated docs, pytest
+make e2e           # real Caddy + real container + toy backend
 ```
 
-`./e2e/run.sh` needs Docker with Compose v2. It builds the image, brings up
-Caddy with the documented `forward_auth` snippet plus a toy backend, and checks
-the real behaviour over TLS on `127.0.0.1` (no DNS, no public traffic).
+`make e2e` needs Docker with Compose v2. It builds the image, brings up Caddy
+with the documented `forward_auth` snippet plus a toy backend, and checks the
+real behaviour over TLS on `127.0.0.1` (no DNS, no public traffic). It runs the
+whole suite twice, once with the default paths and once with the gate mounted
+under `/gate`, because those paths are a pair with the proxy's routes.
+
+`make release` runs both of those first and only then tags the image and the
+commit, so a version tag cannot be created on a tree that has not passed.
 
 If you touched a field of `Config`, regenerate the docs:
 

@@ -43,6 +43,11 @@ behaves byte-for-byte as the implementation it replaces.
   hostnames, tampered-cookie rejection, logout, and lockout.
 - One executable test per row of the runtime contract, plus a check that the
   configuration table in the docs is generated from the code.
+- A Makefile for the whole local loop: `build` (version-tagged), `run`,
+  `health`, `check` (lint/format/types/docs/tests), `e2e`, `smoke-image` (runs
+  the built image on a scratch config with non-default paths) and `release`,
+  which refuses to build until `check` and `e2e` pass and then tags both the
+  image (`formauth:<version>`) and the commit (`v<version>`).
 
 ### Changed
 - Extracted from a deployment-owned single file into an installable package with

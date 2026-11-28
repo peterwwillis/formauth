@@ -188,21 +188,43 @@ rotation and rollback.
 Known limitations are tracked in [CHANGELOG.md](CHANGELOG.md) and pinned in the
 issue tracker rather than hidden here.
 
+## Build and run it locally
+
+```sh
+make help                    # everything below, one word each
+make creds PASSWORD='...'    # dev/htpasswd + dev/secret (bcrypt via the caddy image)
+make build                   # tags formauth:local and formauth:<version>
+make run                     # 127.0.0.1:8080, loopback only
+make health                  # runs the image's own health check
+make stop
+```
+
+`make build` tags the image with the version from `pyproject.toml`
+(`formauth:0.1.0`), and `make version` cross-checks that `pyproject.toml`,
+`formauth.__version__` and the Makefile agree before you tag anything.
+
 ## Development
 
 ```sh
-python -m venv .venv && . .venv/bin/activate
-pip install -e '.[dev]'
-
-pytest                       # unit + contract tests, real sockets
-ruff check . && ruff format --check .
-mypy src
-./e2e/run.sh                 # real Caddy + real container + toy backend
+make venv                    # .venv + the package with dev extras
+make check                   # lint, format, types, generated docs, tests
+make e2e                     # real Caddy + real container + toy backend
+make smoke-image             # run the built image on a scratch config
+make release                 # check + e2e + smoke-image, then tag image and repo
 ```
+
+Run without the Makefile if you prefer: `pytest`, `ruff check .`,
+`ruff format --check .`, `mypy src`, `./e2e/run.sh`.
 
 The end-to-end harness asserts the observable contract: `401` with the form at
 the requested path, no redirect, one parent-domain cookie passing the gate on
-two hostnames, tampered-cookie rejection, logout, and the lockout response.
+two hostnames, tampered-cookie rejection, logout, and the lockout response. It
+runs twice — default paths, then the gate mounted under `/gate` — so a
+proxy/service path mismatch cannot ship.
+
+`make release` will not build anything until the tests pass: `check` and `e2e`
+are prerequisites, then the image is tagged `formauth:<version>` and the commit
+is tagged `v<version>`. Nothing is pushed; there is no remote.
 
 ## Versioning
 
