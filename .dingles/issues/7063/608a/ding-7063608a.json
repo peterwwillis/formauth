@@ -4,14 +4,16 @@
   "description": "ThreadingHTTPServer with daemon_threads and block_on_close=False has no limit on concurrent connections: the socket timeout bounds how long a silent connection lives, not how many exist. 10k slow connections means 10k threads.\n\nThis assumes homelab traffic levels. If not, add a connection semaphore (answer 503 when saturated) or document the assumption and the expected request rate.",
   "type": "task",
   "priority": 2,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "tags": [
     "http",
     "resilience"
   ],
   "created_at": "2026-11-28T06:44:32.505730561Z",
-  "updated_at": "2026-11-28T08:00:46.424815393Z",
-  "version": 2,
-  "hash": "24d45968ec72b4d4b6d6bb9d2f667f9f48c8137775169b3eb7448ea608663755"
+  "updated_at": "2026-11-28T08:04:47.730138133Z",
+  "closed_at": "2026-11-28T08:04:47.730138012Z",
+  "closed_reason": "Concurrency is now capped: FormAuthServer holds a BoundedSemaphore of max_connections (new setting, env FORMAUTH_MAX_CONNECTIONS, default 1024, minimum 1). process_request takes a slot or answers an immediate 503 with Retry-After and closes; process_request_thread releases in a finally; a failed thread start releases the acquire. Documented in docs/CONFIGURATION.md under \"Bodies and connections\" and in the CHANGELOG.\n\nEvidence (d7fee6f): tests/test_security.py::test_connection_cap_answers_503 holds the single slot with a body that never arrives, asserts a second connection gets 503 + Retry-After, then asserts the slot is released and a normal request succeeds. tests/test_contract.py::test_documented_defaults pins the 1024 default.",
+  "version": 3,
+  "hash": "f8c48d326992fd2239047e0a242d01109fe71fe01befc014d4940787d8aeef7d"
 }
