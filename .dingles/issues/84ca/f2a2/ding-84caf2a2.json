@@ -4,14 +4,15 @@
   "description": "Handler._client_ip takes the FIRST X-Forwarded-For element (src/formauth/http.py:83). That is only correct when the proxy REPLACES the header.\n\nVerified with the e2e stack: Caddy replaces it, so three different forged X-Forwarded-For values still tripped the lockout at 429 and the log showed the real client (172.21.0.1).\n\nNot true for proxies that append, including the nginx snippet in our own README ($proxy_add_x_forwarded_for = \"$http_x_forwarded_for, $remote_addr\") and HAProxy option forwardfor. There the first element is attacker-supplied, so a client can pick its own rate-limit bucket (lockout bypass) and forge the address written to the log.\n\nFix: walk the header from the right, skip entries that are trusted proxies, and take the first untrusted address as the client; fall back to the socket peer when nothing parses. Update the nginx snippet to overwrite (proxy_set_header X-Forwarded-For $remote_addr) with an explanation.",
   "type": "bug",
   "priority": 1,
-  "status": "open",
+  "status": "in_progress",
+  "assignee": "peterw",
   "tags": [
     "trusted-proxies",
     "nginx",
     "security"
   ],
   "created_at": "2026-11-28T06:44:31.98589809Z",
-  "updated_at": "2026-11-28T06:44:31.98589809Z",
-  "version": 1,
-  "hash": "beac92c8d10987010973085b3160b1b5622165446abeaec50bd28136f825764f"
+  "updated_at": "2026-11-28T06:44:58.29315034Z",
+  "version": 2,
+  "hash": "d8830ee014f1258f0b2780346cb5ee66a21be8afdd35c65cb00893bf3e6d6241"
 }
