@@ -4,14 +4,15 @@
   "description": "build_server() binds AF_INET 0.0.0.0 unconditionally (src/formauth/http.py:248) and there is no setting to change it: no bind option exists in Config at all.\n\nThat is safe only because the deployment publishes 127.0.0.1:19000:8080 and nftables drops the rest. docker run -p 8080:8080, network_mode: host, or a k8s Pod IP exposes a plaintext authentication gate. Worse, the cookie is unconditionally Secure (src/formauth/session.py:78), so browsers will not store it over http:// (outside localhost): the gate is exposed AND unusable (login loop). AF_INET-only also means an IPv6-only host cannot reach the service at all.\n\nFix: a bind setting (env FORMAUTH_BIND, file key bind) defaulting to 127.0.0.1, validated as an IP literal; pick AF_INET/AF_INET6 from it; dual-stack for ::; and have the image set 0.0.0.0 explicitly with a comment that the publish is the security boundary, so the exposure is a visible config line rather than an implicit assumption.",
   "type": "bug",
   "priority": 1,
-  "status": "open",
+  "status": "in_progress",
+  "assignee": "peterw",
   "tags": [
     "bind",
     "network",
     "container"
   ],
   "created_at": "2026-11-28T06:44:13.289470614Z",
-  "updated_at": "2026-11-28T06:44:13.289470614Z",
-  "version": 1,
-  "hash": "cd6187bd70de249d2c216dcab7cfae711074fbee2a1b02f7fbc82cbcce54b207"
+  "updated_at": "2026-11-28T06:44:57.95170251Z",
+  "version": 2,
+  "hash": "94248701382cee97414df6c797f40a41a9c9c28ad4ab2a18039200d9c8bc3c8e"
 }
