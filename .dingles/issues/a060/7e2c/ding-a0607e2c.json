@@ -4,7 +4,7 @@
   "description": "build_server() binds AF_INET 0.0.0.0 unconditionally (src/formauth/http.py:248) and there is no setting to change it: no bind option exists in Config at all.\n\nThat is safe only because the deployment publishes 127.0.0.1:19000:8080 and nftables drops the rest. docker run -p 8080:8080, network_mode: host, or a k8s Pod IP exposes a plaintext authentication gate. Worse, the cookie is unconditionally Secure (src/formauth/session.py:78), so browsers will not store it over http:// (outside localhost): the gate is exposed AND unusable (login loop). AF_INET-only also means an IPv6-only host cannot reach the service at all.\n\nFix: a bind setting (env FORMAUTH_BIND, file key bind) defaulting to 127.0.0.1, validated as an IP literal; pick AF_INET/AF_INET6 from it; dual-stack for ::; and have the image set 0.0.0.0 explicitly with a comment that the publish is the security boundary, so the exposure is a visible config line rather than an implicit assumption.",
   "type": "bug",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "tags": [
     "bind",
@@ -12,7 +12,9 @@
     "container"
   ],
   "created_at": "2026-11-28T06:44:13.289470614Z",
-  "updated_at": "2026-11-28T06:44:57.95170251Z",
-  "version": 2,
-  "hash": "94248701382cee97414df6c797f40a41a9c9c28ad4ab2a18039200d9c8bc3c8e"
+  "updated_at": "2026-11-28T06:52:41.92122711Z",
+  "closed_at": "2026-11-28T06:52:41.921226839Z",
+  "closed_reason": "Config.bind added (env FORMAUTH_BIND, file key bind, default 127.0.0.1, validated as an IP literal). http.FormAuthServer takes the address family from the value, so :: and ::1 work, and :: listens dual-stack. The Dockerfile now sets FORMAUTH_BIND=0.0.0.0 explicitly with a comment that the boundary is port publishing, not the listen default; dev compose and both e2e config files state it too.\n\nEvidence (77932ae): tests/test_config.py::test_bind_defaults_to_loopback, test_bind_accepts_ip_literals_from_the_environment, test_bind_rejects_a_hostname, test_bind_is_validated_on_direct_construction; tests/test_contract.py::test_the_server_binds_where_it_is_told; tests/test_security.py::test_ipv6_listener_is_served_and_trusted; image built and verified to carry FORMAUTH_BIND=0.0.0.0; e2e/run.sh green in both path scenarios (scenario configs set bind via TOML).",
+  "version": 3,
+  "hash": "dea250ce287da74785c1eb56206b98cfbf557727792a49f1bff728da61e808c8"
 }
