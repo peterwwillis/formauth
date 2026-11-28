@@ -1,0 +1,16 @@
+{
+  "id": "ding-58a41c4d",
+  "title": "Guard main() when it is not called from the main thread",
+  "description": "main() installs signal handlers with signal.signal (src/formauth/__main__.py:114), which raises ValueError when called from anything other than the main thread. That only matters for embedding (tests, an in-process supervisor), and the fix is a cheap guard plus a comment.",
+  "type": "task",
+  "priority": 3,
+  "status": "open",
+  "tags": [
+    "cli",
+    "robustness"
+  ],
+  "created_at": "2026-11-28T06:44:32.948519588Z",
+  "updated_at": "2026-11-28T06:44:32.948519588Z",
+  "version": 1,
+  "hash": "e69ea5cfb223eab36580ac94b2b174e8eaaefb777320c4ed9b347107e50ba054"
+}
