@@ -20,3 +20,6 @@ dev/htpasswd
 dev/secret
 e2e/fixtures/
 .smoke/
+
+# agent harness task logs and scratch state
+.pi/
