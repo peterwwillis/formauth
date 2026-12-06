@@ -12,7 +12,7 @@
 # move those files to 0640 root:formauth first, so it is a coordinated change
 # recorded as a pre-1.0 blocker rather than a silent image change.
 
-FROM python:3.12-slim AS build
+FROM python:3.15-slim AS build
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1
@@ -25,7 +25,7 @@ COPY src ./src
 RUN python -m pip install --no-compile --prefix=/install .
 
 
-FROM python:3.12-slim AS runtime
+FROM python:3.15-slim AS runtime
 
 ARG VERSION=0.0.0
 ARG REVISION=unknown
