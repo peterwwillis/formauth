@@ -86,6 +86,31 @@ htpasswd -cB ./htpasswd alice          # apache2-utils
 docker run --rm caddy caddy hash-password --plaintext 'hunter2'
 ```
 
+## Tokens for programs
+
+Programs that cannot log in — `git`, a build runner, a script calling an API —
+use a token instead of a cookie. Put one `[[token]]` table per key in a TOML file
+and mount it read-only at `tokens_path` (default `/run/formauth/tokens`):
+
+```toml
+[[token]]
+name = "git-agent"
+key = "…at least 16 characters…"
+hosts = ["git.example.com"]
+paths = ["^/[a-z0-9._-]+[.]git/"]
+```
+
+Each entry names the program, holds its key, and says which hosts and which path
+regexes it may reach; an entry that restricts neither is refused unless it says
+`unrestricted = true`. The full matching rules and the client-side lines for git
+and curl are in [`CONFIGURATION.md`](CONFIGURATION.md#tokens-for-programs).
+
+Operationally it behaves like the htpasswd file: re-read when its content
+changes, so adding or revoking a token needs no restart; `0600 root:root`
+because it holds secrets; and any error in it fails closed with one log line
+rather than half-working. Refused tokens count against the same per-address
+lockout as failed logins.
+
 ## Publishing
 
 Two separate things, and both matter:

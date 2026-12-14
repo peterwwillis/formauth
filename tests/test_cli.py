@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import signal
 import threading
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -99,5 +100,8 @@ def test_unreadable_secret_exits_with_one_line(
 
 
 def test_version_is_reported() -> None:
-    # Guards against the entry point and the package disagreeing.
-    assert __version__ == "0.2.0"
+    # Guards against the entry point, the package and pyproject disagreeing.
+    # Read from pyproject rather than repeating a literal: a version bump must
+    # not need a test edit, and the Makefile checks the same pair.
+    project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+    assert __version__ == project["project"]["version"]

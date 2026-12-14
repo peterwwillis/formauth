@@ -22,6 +22,9 @@ services:
     volumes:
       - ./fixtures/htpasswd:/run/formauth/htpasswd:ro
       - ./fixtures/secret:/run/formauth/secret:ro
+      # One scoped token: the e2e suite proves the host/path scope is enforced
+      # on the real proxy path (run.sh step 6).
+      - ./fixtures/tokens:/run/formauth/tokens:ro
       - ./${FORMAUTH_TOML:-formauth.toml}:/etc/formauth.toml:ro
     healthcheck:
       # Reads port and health path from the mounted file: scenario 2 moves both

@@ -6,6 +6,37 @@ the **wire contract**, not the implementation: a new option or header is a
 minor release, and any change to a status code, path default, cookie format or
 environment default is a major release.
 
+## [0.3.0]
+
+One setting is added. Nothing that exists changes meaning, no default moves,
+and a deployment that does not mount a tokens file behaves exactly as 0.2.0 did.
+
+### Added
+- **Scoped bearer tokens for programs** (`FORMAUTH_TOKENS` /
+  `tokens_path`, default `/run/formauth/tokens`). Every other way into the gate
+today needs the human password: a browser can log in, and a program cannot, so
+  `git`, a build runner or a script has no way to fetch a repository or call a
+  gated API. A token file gives each program its own key, sent as
+  `Authorization: Bearer <key>`.
+
+  A token is not a cookie with a different name. Each entry carries the hosts it
+  may be used on (hostname globs, case-insensitive, ports ignored) and the path
+  regexes it may reach (matched with `re.search` against the canonical path,
+  query removed), enforced together; both are optional individually, and an
+  entry that restricts neither is refused at load unless it says
+  `unrestricted = true`. A path containing a `.` or `..` segment is refused
+  before any scope is consulted, because the service behind the gate may resolve
+  it into a path the key was never granted.
+
+  The file is re-read when its content changes, exactly like the htpasswd store,
+  so adding or revoking a key needs no restart; any error in it fails closed with
+  one log line and no tokens accepted. The cookie is still tried first, so a
+  logged-in browser never depends on this file. Unknown, malformed and
+  out-of-scope keys get the ordinary `401` login page, while the log records the
+  supplied name when there is one and the reason; refusals count against the
+  same per-address lockout as failed logins, and a locked-out address is refused
+  even when it later presents the right key.
+
 ## [0.2.0]
 
 Two settings are added and two behaviours the proxy can see are changed. This is

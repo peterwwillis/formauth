@@ -16,8 +16,9 @@
 #   3. login -> 302 + parent-domain cookie
 #   4. that cookie passes the gate on TWO different hostnames
 #   5. logout clears it, and the gate answers the form again
-#   6. the per-username failure limit answers 429 with Retry-After
-#   7. the health path never leaks the application's page
+#   6. a scoped bearer token passes on its own host and path, and nowhere else
+#   7. the per-username failure limit answers 429 with Retry-After
+#   8. the health path never leaks the application's page
 #
 # Everything happens on 127.0.0.1 with --resolve, so no DNS and no public
 # traffic are involved.
@@ -71,6 +72,18 @@ printf '%s:%s\n' "$USERNAME" "$hash" >"${FIXTURES}/htpasswd"
 # 48 random bytes, base64-encoded: comfortably over the 32-byte minimum.
 head -c 48 /dev/urandom | base64 >"${FIXTURES}/secret"
 chmod 600 "${FIXTURES}/htpasswd" "${FIXTURES}/secret"
+
+# One token, scoped to the second hostname and one path prefix. The e2e pass
+# proves the scope is enforced by the real proxy path, not just in a unit test.
+TOKEN=e2e-token-value-0123456789abcdef
+cat >"${FIXTURES}/tokens" <<EOF
+[[token]]
+name = "e2e-agent"
+key = "${TOKEN}"
+hosts = ["b.example.test"]
+paths = ["^/other/"]
+EOF
+chmod 600 "${FIXTURES}/tokens"
 
 # -- one full pass ---------------------------------------------------------
 run_suite() {
@@ -151,7 +164,25 @@ run_suite() {
 	[[ "$code" == "401" ]] || fail "after logout -> $code, want 401"
 	pass "logout clears the cookie"
 
-	# -- 6. per-username failure limit -------------------------------------
+	# -- 6. a scoped bearer token ------------------------------------------
+	code=$(status "https://b.example.test:8443/other/page" \
+		-H "Authorization: Bearer ${TOKEN}")
+	[[ "$code" == "200" ]] || fail "token in scope -> $code, want 200"
+
+	code=$(status "https://a.example.test:8443/other/page" \
+		-H "Authorization: Bearer ${TOKEN}")
+	[[ "$code" == "401" ]] || fail "token on another host -> $code, want 401"
+
+	code=$(status "https://b.example.test:8443/elsewhere" \
+		-H "Authorization: Bearer ${TOKEN}")
+	[[ "$code" == "401" ]] || fail "token on another path -> $code, want 401"
+
+	code=$(status "https://b.example.test:8443/other/page" \
+		-H 'Authorization: Bearer not-the-right-key')
+	[[ "$code" == "401" ]] || fail "unknown token -> $code, want 401"
+	pass "a scoped token passes on its own host and path, and nowhere else"
+
+	# -- 7. per-username failure limit -------------------------------------
 	local attempt
 	for attempt in $(seq 1 $((MAX_FAILURES - 1))); do
 		code=$(status "https://a.example.test:8443${login}" \
@@ -165,7 +196,7 @@ run_suite() {
 	grep -qi '^retry-after: [0-9]' "$HEADERS" || fail "429 carries no Retry-After"
 	pass "per-username failure limit answers 429 with Retry-After"
 
-	# -- 7. the health path never leaks the application page -------------
+	# -- 8. the health path never leaks the application page -------------
 	code=$("${CURL[@]}" -o "$BODY" -w '%{http_code}' "https://a.example.test:8443${health}")
 	[[ "$code" == "200" || "$code" == "401" ]] ||
 		fail "health path through the proxy -> $code, want 200 or the gate's 401"

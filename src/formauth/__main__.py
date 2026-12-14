@@ -58,6 +58,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"listening on 0.0.0.0:{config.port} "
         f"domain={config.cookie_domain or '<host-only>'} "
         f"users={len(server.app.credentials.users())} "
+        f"tokens={len(server.app.tokens.tokens())} "
         f"limit={config.max_failures}/{config.failure_window}s lockout={config.lockout}s"
     )
     try:

@@ -21,6 +21,7 @@ from .credentials import CredentialStore
 from .log import log
 from .rate_limit import RateLimiter
 from .session import SessionCodec
+from .tokens import AUTH_HEADER, TokenStore, path_of
 from .views import ERROR_BAD_CREDENTIALS, ERROR_LOCKED_OUT, render_form, safe_next
 
 #: Longest chunk-size line or trailer we will read (the grammar allows more,
@@ -36,6 +37,7 @@ class App:
     credentials: CredentialStore
     limiter: RateLimiter
     sessions: SessionCodec
+    tokens: TokenStore
 
 
 class FormAuthServer(ThreadingHTTPServer):
@@ -203,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
             self._drop_request_body()
         path = self._route_path()
         if path == config.check_path:
-            if self._cookie_user():
+            if self._subject():
                 self.send_response(200)
                 self.send_header("Content-Length", "0")
                 if self.close_connection:
@@ -226,7 +228,7 @@ class Handler(BaseHTTPRequestHandler):
             self._drop_request_body()
         path = self._route_path()
         if path == config.check_path:
-            status = 200 if self._cookie_user() else 401
+            status = 200 if self._subject() else 401
         elif path == config.health_path:
             status = 200
         else:
@@ -241,6 +243,42 @@ class Handler(BaseHTTPRequestHandler):
         return self.app.sessions.user_from_header(
             self.headers.get("Cookie", ""), self.app.credentials.users()
         )
+
+    def _subject(self) -> str:
+        """Who this request is, for the check path: a user name or a token name.
+
+        The cookie is tried first, so a logged-in browser never depends on the
+        token file and never pays for a bad key in it. A token is the fallback
+        for programs, which have no cookie and no way to obtain one.
+        """
+        return self._cookie_user() or self._token_name()
+
+    def _token_name(self) -> str:
+        """The name of the token this request presented and may use, or ``''``."""
+        header = self.headers.get(AUTH_HEADER, "")
+        if not header:
+            return ""
+        ip = self._client_ip()
+        # A key is a password that never changes, so guessing one has to cost the
+        # guesser: refusals count against the same per-address lockout as a
+        # failed login, and a locked-out address is not even tried against the
+        # file. The cookie path is deliberately not subject to this.
+        remaining = self.app.limiter.locked_for(ip)
+        if remaining:
+            log(f"token check blocked (rate limit) ip={ip} retry_after={remaining}s")
+            return ""
+        host = str(self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "")
+        # Matched on the canonical spelling, the same one the route table uses:
+        # `//api/x` and `/api/x/` must not be a way around a `^/api/` scope.
+        path = canonical_path(path_of(str(self.headers.get("X-Forwarded-Uri") or "/")))
+        name, reason = self.app.tokens.authorise(header, host=host, path=path)
+        if name:
+            log(f"token ok name={name} host={host or '-'} path={path} ip={ip}")
+            return name
+        if reason:
+            self.app.limiter.record_failure(ip)
+            log(f"token refused reason={reason} host={host or '-'} path={path} ip={ip}")
+        return ""
 
     # -- POST -------------------------------------------------------------
     def do_POST(self) -> None:
@@ -405,5 +443,6 @@ def build_server(
             config.lifetime,
             cookie_name=config.cookie_name,
         ),
+        tokens=TokenStore(config.tokens_path),
     )
     return FormAuthServer((config.bind, config.port), app)

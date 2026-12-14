@@ -66,7 +66,7 @@ _INT_RANGES: dict[str, tuple[int, int | None]] = {
 }
 _FLOAT_FIELDS = {"socket_timeout"}
 _IP_FIELDS = {"bind"}
-_STR_FIELDS = {"cookie_domain", "cookie_name", "htpasswd_path", "secret_path"}
+_STR_FIELDS = {"cookie_domain", "cookie_name", "htpasswd_path", "secret_path", "tokens_path"}
 _PATH_FIELDS = {"check_path", "login_path", "logout_path", "health_path"}
 _ALIAS_FIELDS = {"login_aliases", "logout_aliases"}
 _NETWORK_FIELDS = {"trusted_proxies"}
@@ -142,6 +142,17 @@ class Config:
         metadata={
             "env": "FORMAUTH_SECRET",
             "doc": "HMAC key file. Fewer than 32 bytes and the process exits with one line.",
+        },
+    )
+    tokens_path: str = field(
+        default="/run/formauth/tokens",
+        metadata={
+            "env": "FORMAUTH_TOKENS",
+            "doc": (
+                "TOML file of scoped bearer tokens for programs: one `[[token]]` "
+                "table per key, with `name`, `key` and the `hosts` / `paths` it may "
+                "reach. Missing file means no tokens are accepted."
+            ),
         },
     )
     max_failures: int = field(

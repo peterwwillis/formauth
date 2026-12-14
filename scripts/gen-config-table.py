@@ -252,6 +252,103 @@ HMAC still holds, and a forged value is rejected. Rename the cookie to avoid the
 collision, and treat the whole zone as one trust boundary: everything under
 `cookie_domain` is assumed to be run by you.
 
+## Tokens for programs
+
+A cookie is a shape for a browser: a person logs in, the gate issues a dated,
+signed note, and the browser hands it back. A program cannot do that — nobody is
+there to type a password, the note expires and cannot be renewed without one, and
+it is a session for the whole zone rather than for the one thing the program
+needs.
+
+A token is the other shape. The operator writes a key in a file, gives a copy to
+the program, and the program sends it in the `Authorization` header as
+`Bearer <key>`. It does not expire, it belongs to one program, and it is revoked
+by deleting its entry. `tokens_path` (or `FORMAUTH_TOKENS`) names the file; no
+file means no tokens are accepted, which is the default state of a deployment
+that does not need them.
+
+The file is TOML, one `[[token]]` table per key:
+
+```toml
+[[token]]
+name = "git-agent"                 # what the log calls this program
+key = "…at least 16 characters…"
+hosts = ["git.example.com"]        # hostname globs; `*` and `?` work
+paths = ["^/[a-z0-9._-]+[.]git/"]  # regexes, matched with `re.search`
+
+[[token]]
+name = "grafana-dashboards"
+key = "…"
+hosts = ["grafana.example.com"]
+paths = ["^/api/dashboards/", "^/api/search$"]
+
+[[token]]
+name = "monitoring-agent"
+key = "…"
+unrestricted = true                # reaches every host and every path
+```
+
+Both scopes are optional individually and both are enforced together. An entry
+with `hosts` and no `paths` may reach **any path on those hosts**; an entry with
+`paths` and no `hosts` may use **those paths on any host**. An entry with neither
+is refused at load time unless it says `unrestricted = true`, so full access is
+always something an operator wrote down rather than something they forgot to
+prevent.
+
+Host matching is case-insensitive and ignores a port, so `git.example.com`
+matches `X-Forwarded-Host: git.example.com:8443`. It is a glob over the whole
+hostname, not a substring rule: `*.example.com` matches `git.example.com` and does
+not match `example.com` or `git.example.com.evil.test`.
+
+Path matching is a regular expression over the **canonical** path — duplicate
+slashes collapsed, trailing slash dropped — with the query string removed. It
+uses `re.search`, so `^` and `$` mean what they usually mean and an unanchored
+pattern matches anywhere in the path. A path containing a `.` or `..` segment is
+refused outright, because the service behind the gate may resolve it into a path
+the token was never granted.
+
+The gate looks at the cookie first and the token second, so a logged-in browser
+never depends on this file and never pays for a mistake in it. A key that is
+unknown, malformed or out of scope gets the ordinary `401` login page: the client
+learns only that it was not accepted, while the log records the supplied name
+when there is one, and the reason. Repeated refusals count against the
+per-address lockout, so a key cannot be guessed at speed — and a locked-out
+address is refused even when it later presents the right key.
+
+The file is re-read when its **content** changes, like the htpasswd store, so
+adding or revoking a token needs no restart. Any error in it — invalid TOML, an
+unknown key, a name used twice, a key shorter than 16 characters, a scope-less
+entry — makes the gate fail closed and log one line: no tokens are accepted until
+the file is fixed. Half a file would leave an operator believing a key works when
+it does not.
+
+On the client side, git is one line in a per-user config, scoped to the address
+so the key is not sent anywhere else:
+
+```sh
+git config --global http.https://git.example.com/.extraHeader \
+  "Authorization: Bearer $TOKEN"
+```
+
+A build runner does not need a file at all: git reads runtime configuration from
+the environment, so the key can be supplied from the runner's secret store.
+
+```sh
+GIT_CONFIG_COUNT=1 \
+GIT_CONFIG_KEY_0="http.https://git.example.com/.extraHeader" \
+GIT_CONFIG_VALUE_0="Authorization: Bearer $TOKEN" \
+  git clone https://git.example.com/repo.git
+```
+
+Anything that speaks HTTP does the same with a header, for example
+`curl -H "Authorization: Bearer $TOKEN" https://grafana.example.com/api/search`.
+
+Two things a token is not. It is not a user: the gate reports only yes or no, so
+a request that passes is indistinguishable from a logged-in browser to the
+service behind it, and the token's name lives only in the gate's log. And it is
+not encrypted in transit by itself — it is a bearer secret, so it must only ever
+travel over TLS, must not be committed, and must not be pasted into a build log.
+
 ## Fixed by the wire contract
 
 These are deliberately not configurable, because a deployment depends on them:

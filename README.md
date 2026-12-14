@@ -158,6 +158,7 @@ Formauth environment variables:
 | `FORMAUTH_LIFETIME` | `lifetime` | `604800` | cookie lifetime, seconds |
 | `FORMAUTH_HTPASSWD` | `htpasswd_path` | `/run/formauth/htpasswd` | bcrypt htpasswd file, mount it read-only |
 | `FORMAUTH_SECRET` | `secret_path` | `/run/formauth/secret` | HMAC key file, at least 32 bytes |
+| `FORMAUTH_TOKENS` | `tokens_path` | `/run/formauth/tokens` | scoped bearer tokens for programs (git, runners, scripts); no file means none |
 | `FORMAUTH_TRUSTED_PROXIES` | `trusted_proxies` | `loopback` | peers whose `X-Forwarded-*` headers are believed |
 | `FORMAUTH_MAX_FAILURES` | `max_failures` | `5` | failures for one username before that username is throttled |
 | `FORMAUTH_USER_LOCKOUT` | `user_lockout` | `60` | per-username throttle, seconds |
@@ -217,6 +218,11 @@ There are three things to make sure of:
 - **Resource bounds:** request bodies over 8 KiB are refused unread, a silent
   connection is closed after `FORMAUTH_SOCKET_TIMEOUT`, and the rate-limiter
   table has a hard entry cap.
+- **Tokens:** a token is a bearer secret in the `Authorization` header, scoped to
+  the hosts and path regexes its file entry names. The gate compares every entry
+  in constant time, refuses a path with a `.` or `..` segment before any scope is
+  consulted, and logs the token's name rather than its key. A key is only as safe
+  as where it is stored: over TLS only, never in a repository or a build log.
 - **Open redirects:** `next` must be a same-origin relative path; anything else
   becomes `/`.
 
