@@ -6,6 +6,19 @@ the **wire contract**, not the implementation: a new option or header is a
 minor release, and any change to a status code, path default, cookie format or
 environment default is a major release.
 
+## [0.4.0]
+
+One response header is removed. No status code, path, cookie format or
+environment default changes.
+
+### Changed
+- **No `Server` header.** Every response used to carry
+  `Server: formauth/1.0 Python/3.12.x`: the handler's `server_version` plus
+  Python's `sys_version`. That told a stranger the implementation language,
+  the runtime version (enough to match known CVEs against it) and the gate's
+  own contract version, and helped no legitimate visitor. Responses now omit
+  the header completely; `Date` stays. A contract test fails if it returns.
+
 ## [0.3.0]
 
 One setting is added. Nothing that exists changes meaning, no default moves,

@@ -579,3 +579,25 @@ def test_reply_shape_never_leaks_the_form_on_200(client: Client) -> None:
     reply: Reply = client.request("GET", "/check")
     assert reply.header("X-Frame-Options") == "DENY"
     assert reply.header("Referrer-Policy") == "no-referrer"
+
+
+def test_responses_send_no_server_header(client: Client) -> None:
+    """No Server header: it leaked the language, runtime and contract version.
+
+    It used to read ``formauth/1.0 Python/3.12.x``, which helps a scanner
+    match known CVEs and helps no legitimate visitor. Every reply shape must
+    omit it: the gate form, an authenticated check, health, a redirect and a
+    404.
+    """
+    login = client.login("admin", "correct-horse")
+    replies = [
+        client.request("GET", "/check", headers=_form_headers()),
+        client.request("GET", "/check", headers={"Cookie": client.cookies(login)}),
+        client.request("GET", "/healthz"),
+        client.request("GET", "/missing"),
+        login,
+    ]
+    for reply in replies:
+        assert reply.header("Server") is None
+        for value in reply.headers.values():
+            assert "python" not in value.lower()

@@ -116,7 +116,19 @@ class Handler(BaseHTTPRequestHandler):
     #: request on it would be parsed out of the leftover bytes.
     protocol_version = "HTTP/1.1"
 
-    server_version = "formauth/1.0"
+    #: No Server header is sent. The base class advertises
+    #: "formauth/1.0 Python/3.x", which tells a stranger the implementation
+    #: language, the runtime version (so a scanner can match known CVEs against
+    #: it) and the gate's own contract version, and helps no legitimate visitor.
+    #: Date stays: it is protocol metadata, not implementation.
+    sys_version = ""
+    server_version = ""
+
+    def send_response(self, code: int, message: str | None = None) -> None:
+        """Write the status line and Date without a Server header."""
+        self.log_request(code)
+        self.send_response_only(code, message)
+        self.send_header("Date", self.date_time_string())
 
     # -- plumbing ---------------------------------------------------------
     @property
